@@ -4,6 +4,7 @@ import { answerText, type Answer } from '../lib/answer';
 import { allSentences, type Doc } from '../lib/doc';
 import type { Exchange } from '../lib/library';
 import { EASE } from '../lib/motion';
+import { useVoice, voice } from '../lib/voice';
 
 /** Numbers each cited sentence in order of first appearance within one answer. */
 export function numberCites(a: Answer) {
@@ -20,7 +21,7 @@ type Props = {
   suggestions: string[];
   notice: string | null;
   onAsk: (q: string) => void;
-  onCite: (sid: string, n: number, exchangeId: string) => void;
+  onCite: (sid: string, n: number, exchangeId: string, quiet?: boolean) => void;
   onPeek: (sid: string | null) => void;
   activeCite: { exchangeId: string; n: number } | null;
 };
@@ -100,6 +101,21 @@ function ExchangeView({ doc, ex, fresh, last, activeN, suggestions, onCite, onPe
   const order = useMemo(() => (a ? numberCites(a) : []), [a]);
   const byId = useMemo(() => new Map(allSentences(doc).map((s) => [s.id, s])), [doc]);
   const [copied, setCopied] = useState(false);
+  const v = useVoice();
+  const key = `ex:${ex.id}`;
+  const speaking = v.mode === 'speaking' && v.key === key;
+  // Reading the answer aloud turns the document to each part's source as that part is spoken.
+  const parts = () =>
+    (a?.segments ?? []).map((seg) => {
+      const sid = seg.cites[0];
+      return { text: seg.text, onStart: sid ? () => onCite(sid, order.indexOf(sid) + 1, ex.id, true) : undefined };
+    });
+  const listen = () => {
+    if (!a) return;
+    if (speaking) return voice.stop();
+    voice.say(key, parts());
+  };
+  const prepare = () => !speaking && voice.prepare(parts());
   let w = 0;
 
   return (
@@ -178,6 +194,24 @@ function ExchangeView({ doc, ex, fresh, last, activeN, suggestions, onCite, onPe
           )}
           <div className="ex__meta">
             <span>{a.saved ? 'Saved answer' : a.model ? `Gemini · ${a.model}` : 'Gemini'}</span>
+            <span className="ex__tools">
+            {voice.canSpeak() && (
+              <button onClick={listen} onPointerEnter={prepare} onFocus={prepare} aria-pressed={speaking} className={speaking ? 'is-on' : ''}>
+                {speaking ? (
+                  <span className="island__bars ex__bars" aria-hidden>
+                    <i />
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                ) : (
+                  <svg className="ex__icon" viewBox="0 0 20 20" aria-hidden>
+                    <path d="M3.5 8v4h3l4 3.5v-11l-4 3.5zM13.5 7.5a3.5 3.5 0 0 1 0 5M15.5 5a7 7 0 0 1 0 10" />
+                  </svg>
+                )}
+                {speaking ? 'Stop' : 'Listen'}
+              </button>
+            )}
             <button
               onClick={() => {
                 const text = answerText(a) + '\n\n' + order.map((sid, i) => `[${i + 1}] “${byId.get(sid)?.text}”`).join('\n');
@@ -193,6 +227,7 @@ function ExchangeView({ doc, ex, fresh, last, activeN, suggestions, onCite, onPe
                 </motion.span>
               </AnimatePresence>
             </button>
+            </span>
           </div>
         </>
       )}

@@ -55,6 +55,18 @@ function Body({ s }: { s: IslandState }) {
           <span>{s.label}</span>
         </>
       );
+    case 'voice':
+      return (
+        <>
+          <span className="island__bars" aria-hidden>
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
+          <span>{s.label}</span>
+        </>
+      );
     case 'error':
       return (
         <>

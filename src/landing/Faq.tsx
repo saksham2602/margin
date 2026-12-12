@@ -13,7 +13,7 @@ const ITEMS = [
   },
   {
     q: 'Is my document private?',
-    a: 'It stays in your browser, so it’s still there when you come back. To write an answer, the text and your question are sent to Google’s Gemini, and Google may use them to improve its models. Keep confidential files out of it.',
+    a: 'It stays in your browser, so it’s still there when you come back. To write an answer, the text and your question are sent to Google’s Gemini, and Google may use them to improve its models. Keep confidential files out of it. Voice works the same way: a spoken question is recorded and sent to Gemini to be written down, and text read aloud is voiced by Gemini too.',
   },
   {
     q: 'What can I give it?',

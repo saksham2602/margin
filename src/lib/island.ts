@@ -5,7 +5,8 @@ export type IslandState =
   | { mode: 'reading'; label: string; progress: number }
   | { mode: 'thinking'; label: string }
   | { mode: 'done'; label: string; count?: number }
-  | { mode: 'error'; label: string };
+  | { mode: 'error'; label: string }
+  | { mode: 'voice'; label: string };
 
 let state: IslandState = { mode: 'idle' };
 const subs = new Set<() => void>();

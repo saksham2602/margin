@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { EASE } from '../lib/motion';
+import { useVoice, voice } from '../lib/voice';
 
 type Props = {
   value: string;
@@ -13,19 +14,47 @@ type Props = {
   chip?: ReactNode;
   size?: 'lg' | 'md';
   label?: string;
+  /** Show a mic for asking out loud (where the browser can record or recognise speech). */
+  mic?: boolean;
+  /** The document's title, so names from it are spelled right when a spoken question is written down. */
+  micHint?: string;
 };
 
 export type AskBarHandle = { focus: () => void };
 
 /** Question field: autosizing, cycling placeholder, Enter to send, Shift+Enter for a new line. */
 export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
-  { value, onChange, onSubmit, busy, disabled, prompts, placeholder = 'Ask about this document', chip, size = 'md', label = 'Your question' },
+  { value, onChange, onSubmit, busy, disabled, prompts, placeholder = 'Ask about this document', chip, size = 'md', label = 'Your question', mic, micHint },
   ref,
 ) {
   const area = useRef<HTMLTextAreaElement>(null);
   const [i, setI] = useState(0);
   const [focused, setFocused] = useState(false);
   useImperativeHandle(ref, () => ({ focus: () => area.current?.focus() }), []);
+  const v = useVoice();
+  const listening = v.mode === 'listening';
+  const transcribing = v.mode === 'transcribing';
+  const live = listening || transcribing;
+  const [hasMic] = useState(() => Boolean(mic) && voice.canListen());
+  // Latest callbacks, so a question finished after a re-render still goes to the current handlers.
+  const latest = useRef({ onChange, onSubmit });
+  latest.current = { onChange, onSubmit };
+  // While talking, the mic means "that's my question"; while it's being written down, it cancels.
+  const toggleMic = () => {
+    if (listening) return voice.finish();
+    if (transcribing) return voice.stop();
+    // Speech is added after anything already typed, so a half-written question can be finished out loud.
+    const before = value.trim() ? value.trimEnd() + ' ' : '';
+    voice.listen({
+      hint: micHint,
+      onText: (t) => latest.current.onChange(before + t),
+      onFinal: (t) => {
+        const q = (before + t).trim();
+        latest.current.onChange(q);
+        if (q) setTimeout(() => latest.current.onSubmit(q), 280);
+      },
+    });
+  };
 
   useEffect(() => {
     if (!prompts?.length || value) return;
@@ -40,7 +69,15 @@ export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
     el.style.height = Math.min(el.scrollHeight, 180) + 'px';
   }, [value]);
 
-  const hint = prompts?.length ? prompts[i] : placeholder;
+  const hint = listening
+    ? v.heard
+      ? 'Listening… pause when you’re done'
+      : 'Listening… ask your question'
+    : transcribing
+      ? 'Writing it down…'
+      : prompts?.length
+        ? prompts[i]
+        : placeholder;
   // With an empty field, Enter or the button asks the suggestion currently shown.
   const send = () => {
     const q = value.trim() || (prompts?.length ? hint : '');
@@ -50,7 +87,7 @@ export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
 
   return (
     <form
-      className={`ask ask--${size} ${focused ? 'is-focused' : ''} ${busy ? 'is-busy' : ''}`}
+      className={`ask ask--${size} ${focused ? 'is-focused' : ''} ${busy ? 'is-busy' : ''} ${hasMic ? 'has-mic' : ''} ${live ? 'is-listening' : ''} ${listening && v.heard ? 'is-hearing' : ''} ${transcribing ? 'is-transcribing' : ''}`}
       onSubmit={(e) => {
         e.preventDefault();
         send();
@@ -75,7 +112,10 @@ export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
               e.preventDefault();
               send();
             }
-            if (e.key === 'Escape') onChange('');
+            if (e.key === 'Escape') {
+              if (live) voice.stop();
+              else onChange('');
+            }
           }}
         />
         {!value && (
@@ -92,6 +132,22 @@ export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
               </motion.span>
             </AnimatePresence>
           </div>
+        )}
+        {hasMic && (
+          <button
+            type="button"
+            className="ask__mic"
+            onClick={toggleMic}
+            disabled={busy || disabled}
+            aria-pressed={live}
+            aria-label={listening ? 'Done speaking' : transcribing ? 'Cancel' : 'Ask out loud'}
+            title={listening ? 'Done speaking' : transcribing ? 'Cancel' : 'Ask out loud'}
+          >
+            <svg viewBox="0 0 20 20" aria-hidden>
+              <rect x="7.25" y="2.75" width="5.5" height="9.5" rx="2.75" />
+              <path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5" />
+            </svg>
+          </button>
         )}
         <button
           className="ask__send"

@@ -290,6 +290,37 @@
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
+.doc__metarow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+.doc__listen {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px 0 11px;
+  border: 1px solid var(--rule-2);
+  border-radius: 16px;
+  color: var(--ink-2);
+  font: 550 13px/1 var(--sans);
+  transition:
+    background-color 0.18s var(--ease),
+    color 0.18s var(--ease),
+    border-color 0.18s var(--ease);
+}
+.doc__listen:hover {
+  background: var(--desk);
+  color: var(--ink);
+}
+.doc__listen.is-on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
 .doc__h {
   position: relative;
   max-width: 66ch;
@@ -357,6 +388,10 @@
   text-decoration-color: rgba(198, 60, 34, 0.32);
   text-decoration-thickness: 1px;
   text-underline-offset: 4px;
+}
+.sent.is-spoken {
+  background-color: rgba(253, 230, 138, 0.8);
+  text-decoration: none;
 }
 .sent.is-peek {
   background-color: rgba(253, 230, 138, 0.45);
@@ -572,11 +607,17 @@
   font-size: 12.5px;
   color: var(--ink-3);
 }
+.ex__tools {
+  display: inline-flex;
+  gap: 2px;
+  margin-right: -10px;
+}
 .ex__meta button {
   display: inline-flex;
+  align-items: center;
+  gap: 6px;
   overflow: hidden;
   padding: 6px 10px;
-  margin-right: -10px;
   border-radius: 999px;
   color: var(--ink-2);
   font-weight: 500;
@@ -584,6 +625,25 @@
 .ex__meta button:hover {
   background: var(--desk);
   color: var(--ink);
+}
+.ex__meta button.is-on {
+  background: var(--ink);
+  color: var(--paper);
+}
+.ex__icon {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ex__bars {
+  height: 11px;
+}
+.ex__bars i {
+  width: 2px;
 }
 
 /* ——— Narrow: chat becomes a bottom sheet ——— */

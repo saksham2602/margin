@@ -6,6 +6,8 @@ const MARK = 18;
 
 export type DocPaneHandle = {
   jump: (sid: string) => void;
+  /** Scrolls to a sentence without moving keyboard focus (used while reading aloud). */
+  follow: (sid: string) => void;
   /** How far through the document the reader is, and the paragraph at the top third of the pane. */
   where: () => { progress: number; para: number };
   top: () => void;
@@ -18,10 +20,17 @@ type Props = {
   peek: string | null;
   margin: Map<string, number[]>;
   onAskAbout: (text: string) => void;
+  /** Read the document aloud from the current place; absent when the browser can't speak. */
+  onListen?: () => void;
+  listening?: boolean;
+  /** The pointer is on Listen: a chance to start fetching the voice. */
+  onPrepare?: () => void;
+  /** The sentence being read aloud, lit at once (the citation sweep is too slow to follow speech). */
+  spoken?: string | null;
 };
 
 /** The galley: the document as a typeset sheet, with ¶ numbers and red citation marks in the margin. */
-export const DocPane = forwardRef<DocPaneHandle, Props>(function DocPane({ doc, revealed, marked, peek, margin, onAskAbout }, ref) {
+export const DocPane = forwardRef<DocPaneHandle, Props>(function DocPane({ doc, revealed, marked, peek, margin, onAskAbout, onListen, onPrepare, listening, spoken }, ref) {
   const wrap = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const lenis = useLenis(wrap, inner);
@@ -36,6 +45,10 @@ export const DocPane = forwardRef<DocPaneHandle, Props>(function DocPane({ doc, 
           // Move focus to the cited sentence so keyboard and screen reader users land on it too.
           el.focus({ preventScroll: true });
         }
+      },
+      follow(sid) {
+        const el = inner.current?.querySelector<HTMLElement>(`[data-sid="${sid}"]`);
+        if (el && wrap.current) scrollToEl(lenis.current, wrap.current, el);
       },
       where() {
         const w = wrap.current;
@@ -100,9 +113,28 @@ export const DocPane = forwardRef<DocPaneHandle, Props>(function DocPane({ doc, 
           <header className="doc__head">
             <p className="doc__source">{doc.source}</p>
             <h1 className="doc__title">{doc.title}</h1>
-            <p className="doc__meta">
-              {readingMinutes(doc)} min read · {doc.paras.filter((p) => !p.heading).length} paragraphs · {doc.paras.reduce((n, p) => n + (p.heading ? 0 : p.sentences.length), 0)} sentences
-            </p>
+            <div className="doc__metarow">
+              <p className="doc__meta">
+                {readingMinutes(doc)} min read · {doc.paras.filter((p) => !p.heading).length} paragraphs · {doc.paras.reduce((n, p) => n + (p.heading ? 0 : p.sentences.length), 0)} sentences
+              </p>
+              {onListen && (
+                <button className={`doc__listen ${listening ? 'is-on' : ''}`} onClick={onListen} onPointerEnter={onPrepare} onFocus={onPrepare} aria-pressed={listening}>
+                  {listening ? (
+                    <span className="island__bars ex__bars" aria-hidden>
+                      <i />
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  ) : (
+                    <svg className="ex__icon" viewBox="0 0 20 20" aria-hidden>
+                      <path d="M3.5 8v4h3l4 3.5v-11l-4 3.5zM13.5 7.5a3.5 3.5 0 0 1 0 5M15.5 5a7 7 0 0 1 0 10" />
+                    </svg>
+                  )}
+                  {listening ? 'Stop reading' : 'Listen'}
+                </button>
+              )}
+            </div>
           </header>
           {doc.paras.map((p, i) => {
             const shown = i < revealed;
@@ -127,7 +159,7 @@ export const DocPane = forwardRef<DocPaneHandle, Props>(function DocPane({ doc, 
                       key={marked?.sid === h.id ? `${h.id}-${marked.key}` : h.id}
                       data-sid={h.id}
                       tabIndex={-1}
-                      className={`sent ${marked?.sid === h.id ? 'is-marked' : ''} ${peek === h.id ? 'is-peek' : ''} ${margin.has(h.id) ? 'is-cited' : ''}`}
+                      className={`sent ${marked?.sid === h.id ? 'is-marked' : ''} ${peek === h.id ? 'is-peek' : ''} ${margin.has(h.id) ? 'is-cited' : ''} ${spoken === h.id ? 'is-spoken' : ''}`}
                     >
                       {h.text}
                     </span>
@@ -148,7 +180,7 @@ export const DocPane = forwardRef<DocPaneHandle, Props>(function DocPane({ doc, 
                       key={isMarked ? `${s.id}-${marked.key}` : s.id}
                       data-sid={s.id}
                       tabIndex={-1}
-                      className={`sent ${isMarked ? 'is-marked' : ''} ${peek === s.id ? 'is-peek' : ''} ${margin.has(s.id) ? 'is-cited' : ''}`}
+                      className={`sent ${isMarked ? 'is-marked' : ''} ${peek === s.id ? 'is-peek' : ''} ${margin.has(s.id) ? 'is-cited' : ''} ${spoken === s.id ? 'is-spoken' : ''}`}
                       onDoubleClick={() => onAskAbout(s.text)}
                     >
                       {s.text}{' '}

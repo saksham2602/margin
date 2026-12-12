@@ -9,6 +9,7 @@ import { island, useIslandDeck } from '../lib/island';
 import { library, type Exchange } from '../lib/library';
 import { EASE, reducedMotion } from '../lib/motion';
 import { navigate, useRoute } from '../lib/router';
+import { useVoice, voice } from '../lib/voice';
 import { sampleDoc, SAMPLES, savedAnswer, savedQuestions } from '../samples';
 import { Chat, numberCites } from './Chat';
 import { DocPane, type DocPaneHandle } from './DocPane';
@@ -60,6 +61,10 @@ export function Reader() {
     timers.current = [];
   };
   const narrow = useMedia('(max-width: 899px)');
+  const v = useVoice();
+  const readingDoc = v.mode === 'speaking' && v.key === 'doc';
+  // The sentence being read aloud right now (document read-aloud only).
+  const [spoken, setSpoken] = useState<string | null>(null);
   const drag = useDragControls();
 
   useEffect(() => {
@@ -70,6 +75,7 @@ export function Reader() {
       window.removeEventListener('resize', r);
       clearTimers();
       asking.current?.abort();
+      voice.stop();
     };
   }, []);
 
@@ -77,6 +83,7 @@ export function Reader() {
   const open = useCallback((d: Doc, history: Exchange[] = [], question?: string) => {
     clearTimers();
     asking.current?.abort();
+    voice.stop();
     docId.current = d.id;
     setPending(null);
     setPeek(null);
@@ -135,6 +142,7 @@ export function Reader() {
       if (doc?.id !== id) open(entry.doc, entry.chat);
     } else {
       clearTimers();
+      voice.stop();
       docId.current = null;
       setPending(null);
       setDoc(null);
@@ -151,6 +159,7 @@ export function Reader() {
       const askedOn = doc.id;
       const ctrl = new AbortController();
       asking.current = ctrl;
+      if (voice.get().mode === 'speaking') voice.stop();
       setQ('');
       setPending(question);
       setSheet('open');
@@ -211,10 +220,16 @@ export function Reader() {
     island.set({ mode: 'idle', label: 'Stopped' }, 1800);
   };
 
-  const cite = (sid: string, n: number, exchangeId: string) => {
+  const cite = (sid: string, n: number, exchangeId: string, quiet?: boolean) => {
     setActiveCite({ exchangeId, n });
     setMarked({ sid, key: Date.now() });
     if (narrow) setSheet('peek');
+    // While an answer is read aloud the document follows along without taking keyboard focus,
+    // and the island keeps saying "Reading aloud".
+    if (quiet) {
+      requestAnimationFrame(() => pane.current?.follow(sid));
+      return;
+    }
     // After the re-render that restarts the marker sweep, so focus lands on the live element.
     requestAnimationFrame(() => pane.current?.jump(sid));
     const para = doc?.paras.find((p) => p.id === paraOf(sid));
@@ -223,6 +238,29 @@ export function Reader() {
 
   // The answer whose sources are on show: the one last cited from, else the latest.
   const shown = useMemo(() => (activeCite && chat.find((c) => c.id === activeCite.exchangeId)) || [...chat].reverse().find((c) => c.answer), [chat, activeCite]);
+  /** Reads the document aloud from the paragraph in view (the top if you haven't scrolled), marking each sentence. */
+  const docItems = () => {
+    if (!doc) return [];
+    const place = pane.current?.where() ?? { progress: 0, para: 1 };
+    let from = place.progress < 0.02 ? 0 : Math.max(0, doc.paras.findIndex((p) => !p.heading && p.n >= place.para));
+    if (from > 0 && doc.paras[from - 1].heading) from -= 1;
+    return doc.paras.slice(from).flatMap((p) =>
+      p.sentences.map((s) => ({
+        text: s.text,
+        onStart: () => {
+          setSpoken(s.id);
+          pane.current?.follow(s.id);
+        },
+      })),
+    );
+  };
+  const listenDoc = () => {
+    if (!doc) return;
+    if (readingDoc) return voice.stop();
+    if (narrow) setSheet('peek');
+    voice.say('doc', docItems());
+  };
+
   const margin = useMemo(() => {
     const map = new Map<string, number[]>();
     if (shown?.answer) numberCites(shown.answer).forEach((sid, i) => map.set(sid, [i + 1]));
@@ -308,7 +346,9 @@ export function Reader() {
   // ⌘K for the palette, / to jump to the question box.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.key === 'Escape' && voice.get().mode !== 'idle' && !/textarea|input/i.test((e.target as HTMLElement).tagName)) {
+        voice.stop();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPalette((p) => !p);
       } else if (e.key === '/' && doc && !/input|textarea/i.test((e.target as HTMLElement).tagName)) {
@@ -358,7 +398,8 @@ export function Reader() {
                 askBox.current?.focus();
               },
             },
-            { label: 'Back to top', run: () => pane.current?.top() },
+            ...(voice.canSpeak() ? [readingDoc ? { label: 'Stop reading', tone: 'stop' as const, run: () => voice.stop() } : { label: 'Listen', run: listenDoc }] : []),
+            { label: 'Top', run: () => pane.current?.top() },
             { label: 'Library', hint: '⌘K', run: () => setPalette(true) },
             { label: 'New', tone: 'ink' as const, run: () => navigate('/read') },
           ],
@@ -399,7 +440,7 @@ export function Reader() {
 
       {doc ? (
         <div className="reader">
-          <DocPane key={doc.id} ref={pane} doc={doc} revealed={revealed} marked={marked} peek={peek} margin={margin} onAskAbout={(t) => ask(`Explain this sentence: “${t}”`)} />
+          <DocPane key={doc.id} ref={pane} doc={doc} revealed={revealed} marked={marked} peek={peek} margin={margin} onAskAbout={(t) => ask(`Explain this sentence: “${t}”`)} onListen={voice.canSpeak() ? listenDoc : undefined} onPrepare={() => !readingDoc && voice.prepare(docItems())} listening={readingDoc} spoken={readingDoc ? spoken : null} />
           <motion.aside
             className={`chat ${narrow ? `chat--sheet is-${sheet}` : ''}`}
             aria-label="Questions and answers"
@@ -441,7 +482,7 @@ export function Reader() {
               activeCite={activeCite}
             />
             <div className="chat__ask" onFocus={() => narrow && setSheet('open')}>
-              <AskBar ref={askBox} value={q} onChange={setQ} onSubmit={ask} busy={Boolean(pending)} placeholder="Ask about this document" />
+              <AskBar ref={askBox} value={q} onChange={setQ} onSubmit={ask} busy={Boolean(pending)} placeholder="Ask about this document" mic micHint={doc?.title} />
             </div>
           </motion.aside>
         </div>
