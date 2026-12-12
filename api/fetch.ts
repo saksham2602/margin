@@ -54,23 +54,71 @@ function pick(html: string) {
   return html.match(/<body[\s\S]*<\/body>/i)?.[0] ?? html;
 }
 
+// A tag, including attributes whose quoted values contain ">" (Wikipedia's data-mw JSON does).
+const TAG = /<(?:"[^"]*"|'[^']*'|[^'">])*>/g;
+// Where an article's own text ends and its apparatus begins.
+const BACK_MATTER = /^(references|notes|citations|footnotes|sources|bibliography|external links|further reading|see also|works cited|notes and references)$/i;
+
+/** True for "text" that is really code or data: JSON, wiki markup, markup that slipped through. */
+function looksLikeData(p: string) {
+  if (/\\"|\[\[|\]\]|\{\{|<br\s*\/?>|":\s*[\[{"]/.test(p)) return true;
+  const symbols = (p.match(/[{}[\]<>|=\\"]/g) ?? []).length;
+  return symbols >= 8 && symbols / p.length > 0.06; // a few quotation marks in a sentence are just prose
+}
+
 function toParagraphs(html: string) {
-  const cleaned = pick(html)
+  const body = pick(html);
+  // Stop at the first back-matter heading (References, External links, ...).
+  const end = [...body.matchAll(/<h[23][^>]*>([\s\S]*?)<\/h[23]>/gi)].find((m) => BACK_MATTER.test(decode(m[1].replace(TAG, '')).trim()));
+  const cleaned = (end ? body.slice(0, end.index) : body)
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<(script|style|noscript|svg|nav|header|footer|aside|form|button|figure|iframe|template)[\s\S]*?<\/\1>/gi, '')
     // Boxes around an article (notices, infoboxes, navigation tables, hatnotes) are not its text.
     .replace(/<table[^>]*class="[^"]*(box|nav|metadata|sidebar)[^"]*"[\s\S]*?<\/table>/gi, '')
-    .replace(/<(div|span|sup)[^>]*(role="note"|class="[^"]*(hatnote|reference|mw-editsection|noprint)[^"]*")[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(div|span|sup|ol|ul)[^>]*(role="note"|class="[^"]*(hatnote|reference|mw-editsection|noprint|kartographer|mw-empty-elt|gallery)[^"]*")[\s\S]*?<\/\1>/gi, '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|section|li|h[1-6]|blockquote|tr|dd|dt|pre)>/gi, '\n\n')
     .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<[^>]+>/g, '');
+    .replace(TAG, '');
   return decode(cleaned)
     .split(/\n\s*\n/)
     .map((p) => p.replace(/\s+/g, ' ').replace(/^(•\s*)+(?=•)/, '').replace(/(\s*•)+$/, '').trim())
     .filter((p) => p.replace(/[•\s]/g, '').length > 0)
     .filter((p) => p.length > 40 || (/[.!?:]$/.test(p) && p.length > 15))
+    .filter((p) => !looksLikeData(p))
     .slice(0, 400);
+}
+
+/**
+ * Wikipedia articles come through Wikipedia's own plain-text API: clean prose with section headings,
+ * none of the page's maps, infoboxes or hidden data.
+ */
+async function wikipedia(url: URL) {
+  const host = /^([a-z-]+)\.(?:m\.)?wikipedia\.org$/i.exec(url.hostname);
+  const page = /^\/wiki\/(.+)$/.exec(url.pathname)?.[1];
+  if (!host || !page || /^(Special|File|Category|Help|Talk|Wikipedia|Template|Portal|User):/i.test(decodeURIComponent(page))) return null;
+  const api = new URL(`https://${host[1]}.wikipedia.org/w/api.php`);
+  for (const [k, v] of Object.entries({ action: 'query', prop: 'extracts', explaintext: '1', exsectionformat: 'wiki', redirects: '1', format: 'json', formatversion: '2', titles: decodeURIComponent(page).replace(/_/g, ' ') })) {
+    api.searchParams.set(k, v);
+  }
+  const res = await fetch(api, { headers: { 'user-agent': 'MarginReader/1.0 (reading assistant)' }, signal: AbortSignal.timeout(12_000) }).catch(() => null);
+  if (!res?.ok) return null;
+  const data = (await res.json().catch(() => null)) as { query?: { pages?: { title?: string; extract?: string; missing?: boolean }[] } } | null;
+  const art = data?.query?.pages?.[0];
+  if (!art?.extract || art.missing) return null;
+  const paragraphs: string[] = [];
+  for (const block of art.extract.split(/\n+/)) {
+    const line = block.trim();
+    if (!line) continue;
+    const heading = /^=+\s*(.*?)\s*=+$/.exec(line);
+    if (heading) {
+      if (BACK_MATTER.test(heading[1])) break;
+      paragraphs.push(`# ${heading[1]}`);
+    } else paragraphs.push(line.replace(/\s+/g, ' '));
+  }
+  // Drop a heading left with nothing under it.
+  const kept = paragraphs.filter((p, i) => !p.startsWith('# ') || (paragraphs[i + 1] && !paragraphs[i + 1].startsWith('# ')));
+  return kept.length ? { title: `${art.title ?? decodeURIComponent(page)} - Wikipedia`, paragraphs: kept.slice(0, 600) } : null;
 }
 
 export async function POST(request: Request) {
@@ -84,6 +132,9 @@ export async function POST(request: Request) {
   if (!(await publicHost(url))) {
     return json({ error: 'Margin can only open public web pages.' }, 400);
   }
+
+  const wiki = await wikipedia(url);
+  if (wiki) return json({ ...wiki, source: url.hostname.replace(/^(www|m)\./, '').replace(/\.m\./, '.') });
 
   // Follow redirects by hand so a public link can't bounce to a private address.
   let res: Response | null = null;
