@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import { isLive } from './answer';
 import { island } from './island';
 
 /**
@@ -75,7 +74,21 @@ let player: HTMLAudioElement | null = null;
 let ticking = 0;
 // After Gemini refuses (quota, outage), use the browser for a while instead of asking again each time.
 // A daily limit is remembered across reloads (until Google resets it), so no click waits on a dead service.
-const OFF = { speak: 'margin.voice.speakOff.v2', hear: 'margin.voice.hearOff.v2' };
+const OFF = { speak: 'margin.voice.speakOff.v3', hear: 'margin.voice.hearOff.v3' };
+
+/**
+ * Whether the server has a voice key at all (Groq or Gemini). A yes is kept for the page; a no or a failed
+ * check is asked again next time, so a server restart doesn't leave the page on the browser's voice.
+ */
+let voiceCache: Promise<boolean> | null = null;
+function serverVoice(): Promise<boolean> {
+  voiceCache ??= fetch('/api/speak')
+    .then((r) => (r.ok ? r.json() : { live: false }))
+    .then((d: { live?: boolean }) => Boolean(d.live))
+    .catch(() => false)
+    .then((live) => (live ? true : ((voiceCache = null), false)));
+  return voiceCache;
+}
 const remembered = (k: string) => Number((typeof localStorage !== 'undefined' && localStorage.getItem(k)) || 0);
 let serverSpeechUntil = remembered(OFF.speak);
 let serverHearUntil = remembered(OFF.hear);
@@ -666,7 +679,7 @@ export const voice = {
     emit({ mode: 'listening', heard: false });
     island.set({ mode: 'voice', label: opts.label ?? 'Listening' });
     void (async () => {
-      const server = canRecord() && !(opts.prefer === 'browser' && Ctor()) && Date.now() > serverHearUntil && (await isLive());
+      const server = canRecord() && !(opts.prefer === 'browser' && Ctor()) && Date.now() > serverHearUntil && (await serverVoice());
       if (mine !== token) return;
       if (server && (await listenWithGemini(mine, opts))) return;
       if (mine === token) listenWithBrowser(mine, opts);
@@ -679,7 +692,7 @@ export const voice = {
    */
   prepare(items: Item[]) {
     if (!items.length || !canPlay() || Date.now() < serverSpeechUntil) return;
-    void isLive().then((live) => {
+    void serverVoice().then((live) => {
       if (live) fetchClip(chunk(items)[0].text).catch(() => {});
     });
   },
@@ -705,7 +718,7 @@ export const voice = {
     emit({ mode: 'speaking', key, at: 0, total: items.length, loading: true });
     island.set({ mode: 'voice', label: 'Getting the voice ready' });
     void (async () => {
-      const server = audio && Date.now() > serverSpeechUntil && (await isLive());
+      const server = audio && Date.now() > serverSpeechUntil && (await serverVoice());
       if (mine !== token) return;
       if (server) sayWithGemini(mine, key, items, audio, finished);
       else sayWithBrowser(mine, key, items, 0, finished);

@@ -20,7 +20,9 @@ export function isLive(): Promise<boolean> {
   liveCache ??= fetch('/api/ask')
     .then((r) => (r.ok ? r.json() : { live: false }))
     .then((d: { live?: boolean }) => Boolean(d.live))
-    .catch(() => false);
+    .catch(() => false)
+    // A failed check (server restarting, offline) is asked again next time instead of sticking.
+    .then((live) => (live ? true : ((liveCache = null), false)));
   return liveCache;
 }
 

@@ -213,6 +213,11 @@ async function orpheus(key: string, text: string) {
   return { status: 200, detail: '', audio: joinWav(results.map((r) => r.audio!)), left: results.at(-1)?.left ?? null };
 }
 
+/** GET /api/speak: whether this server can speak and transcribe (any voice key set). */
+export async function GET() {
+  return json({ live: Boolean(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY) });
+}
+
 export async function POST(request: Request) {
   const groq = process.env.GROQ_API_KEY;
   const key = process.env.GEMINI_API_KEY;
