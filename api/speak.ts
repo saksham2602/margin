@@ -102,7 +102,7 @@ function body(route: Route, text: string) {
   };
 }
 
-const GROQ_VOICE = process.env.GROQ_VOICE || 'autumn';
+const GROQ_VOICE = process.env.GROQ_VOICE || 'diana';
 const PIECE = 195; // Orpheus takes at most 200 characters a request
 
 /**
