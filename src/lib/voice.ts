@@ -490,8 +490,7 @@ async function sayWithGemini(mine: number, key: string, items: Item[], audio: HT
       return sayWithBrowser(mine, key, items, firstItem, finished);
     }
     if (mine !== token) return;
-    load(c + 1);
-    load(c + 2);
+    load(c + 1); // one ahead: Groq voices a chunk in about a second, and allows 10 requests a minute
     const ok = await playChunk(mine, key, items, ch, url, audio);
     if (!ok) {
       if (mine !== token) return;

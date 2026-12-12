@@ -29,7 +29,7 @@ function quotaOf(detail: string) {
     per,
     limit: Number(/"quotaValue":\s*"(\d+)"|limit: (\d+)/.exec(detail)?.slice(1).find(Boolean)) || undefined,
     model: /"model":\s*"([^"]+)"|model:? ([\w.-]+)/.exec(detail)?.slice(1).find(Boolean),
-    retry: secs(/"retryDelay":\s*"([^"]+)"|retry in ([\dhms.]+)/i.exec(detail)?.slice(1).find(Boolean)),
+    retry: secs(/"retryDelay":\s*"([^"]+)"|(?:retry|try again) in ([\dhms.]+)/i.exec(detail)?.slice(1).find(Boolean)),
   };
 }
 /** Every model out for the day: say until when, so the browser stops asking. */
@@ -64,13 +64,13 @@ async function whisper(key: string, audio: string, mime: string, title: string, 
     body: form,
     signal: AbortSignal.timeout(12_000),
   });
-  if (!res.ok) return { status: res.status, text: null };
+  if (!res.ok) return { status: res.status, text: null, detail: await res.text().catch(() => '') };
   const data = (await res.json().catch(() => ({}))) as { text?: string };
   const text = (data.text ?? '').replace(/\s+/g, ' ').trim();
   // Whisper writes fillers down; the question reads better without them.
   const clean = text.replace(/(^|[\s,])(?:um+|uh+|erm+|er|hmm+)[,.]?(?=\s|$)/gi, '$1').replace(/\s{2,}/g, ' ').replace(/^[\s,]+/, '').trim();
   const q = clean.charAt(0).toUpperCase() + clean.slice(1);
-  return { status: 200, text: PHANTOM.test(q) ? '' : q };
+  return { status: 200, text: PHANTOM.test(q) ? '' : q, detail: '' };
 }
 
 export async function POST(request: Request) {
@@ -89,18 +89,20 @@ export async function POST(request: Request) {
   if (!audio || audio.length > MAX_B64 || !MIMES.test(mime)) return json({ error: 'bad_request' }, 400);
   const lang = typeof input.lang === 'string' && /^[a-z]{2}$/.test(input.lang) ? input.lang : '';
 
-  let groqQuota = false;
-  if (groq) {
-    const r = await whisper(groq, audio, mime, title, lang).catch(() => ({ status: 0, text: null }));
-    if (r.text !== null) return json({ text: r.text, model: 'whisper-large-v3-turbo' });
-    if (r.status === 401) console.error('GROQ_API_KEY was refused');
-    groqQuota = r.status === 429;
-  }
-  if (!key) return json({ error: groqQuota ? 'quota' : 'unavailable' }, groqQuota ? 429 : 502);
-
-  const deadline = Date.now() + 22_000;
   let last = 'unavailable';
   const quotas: ReturnType<typeof quotaOf>[] = [];
+  if (groq) {
+    const r = await whisper(groq, audio, mime, title, lang).catch(() => ({ status: 0, text: null, detail: '' }));
+    if (r.text !== null) return json({ text: r.text, model: 'whisper-large-v3-turbo' });
+    if (r.status === 401) console.error('GROQ_API_KEY was refused');
+    if (r.status === 429) {
+      last = 'quota';
+      quotas.push(quotaOf(r.detail));
+    }
+  }
+  if (!key) return json({ error: last, ...(last === 'quota' ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
+
+  const deadline = Date.now() + 22_000;
   for (const { model, ms } of MODELS) {
     const left = Math.min(ms, deadline - Date.now());
     if (left < 2500) break;
@@ -136,6 +138,6 @@ export async function POST(request: Request) {
       .trim();
     return json({ text, model });
   }
-  // "Out for the day" only when Groq isn't there to take over (its own limits reset by the minute too).
-  return json({ error: last, ...(last === 'quota' && !groq ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
+  // "Out for the day" only when every service tried (Groq's included) is out for the day.
+  return json({ error: last, ...(last === 'quota' ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
 }

@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
  * Keys come from .env.local through loadEnv and never reach the client bundle.
  */
 // Only these reach the /api handlers in dev (never the browser bundle).
-const SERVER_KEYS = ['GEMINI_', 'GROQ_', 'GOOGLE_TTS_'];
+const SERVER_KEYS = ['GEMINI_', 'GROQ_'];
 
 function apiRoutes(env: Record<string, string>): Plugin {
   for (const [k, v] of Object.entries(env)) if (SERVER_KEYS.some((p) => k.startsWith(p)) && v) process.env[k] = v;
