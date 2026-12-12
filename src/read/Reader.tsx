@@ -497,7 +497,7 @@ export function Reader() {
             <div className="chat__head">
               <h2>Questions</h2>
               <div className="chat__side">
-                <span>{chat.length ? `${chat.length} asked` : live === null ? '' : live ? 'Live · Gemini' : 'Saved answers'}</span>
+                <span>{chat.length ? `${chat.length} asked` : ''}</span>
                 {canTalk && (
                   <button
                     className={`talk ${talk.on ? 'is-on' : ''}`}

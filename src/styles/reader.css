@@ -610,7 +610,7 @@
 .ex__tools {
   display: inline-flex;
   gap: 2px;
-  margin-right: -10px;
+  margin-left: -10px; /* button labels line up with the answer text */
 }
 .ex__meta button {
   display: inline-flex;
@@ -631,6 +631,7 @@
   color: var(--paper);
 }
 .ex__icon {
+  flex: none;
   width: 15px;
   height: 15px;
   fill: none;

@@ -72,6 +72,8 @@ export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
     if (!el) return;
     el.style.height = '0px';
     el.style.height = Math.min(el.scrollHeight, 180) + 'px';
+    // Scroll only once the question is taller than the box; otherwise no scrollbar arrows.
+    el.style.overflowY = el.scrollHeight > 180 ? 'auto' : 'hidden';
   }, [value]);
 
   const hint = listening
