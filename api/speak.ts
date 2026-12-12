@@ -109,7 +109,13 @@ function body(route: Route, text: string) {
 }
 
 const GROQ_VOICE = process.env.GROQ_VOICE || 'diana';
-const PIECE = 195; // Orpheus takes at most 200 characters a request
+/**
+ * Orpheus has no style prompt; it takes a one- or two-word "vocal direction" in brackets inside the text.
+ * Without one it falls into a soft, breathy, casual delivery. GROQ_STYLE=none turns it off.
+ */
+const GROQ_STYLE = (process.env.GROQ_STYLE ?? 'professionally').trim().replace(/^\[|\]$/g, '');
+const CUE = GROQ_STYLE && GROQ_STYLE !== 'none' ? `[${GROQ_STYLE}] ` : '';
+const PIECE = 195 - CUE.length; // Orpheus takes at most 200 characters a request, the direction included
 
 /**
  * Splits a passage into as few pieces as Orpheus allows: whole sentences packed together, a long sentence
@@ -189,7 +195,7 @@ async function orpheus(key: string, text: string) {
       const res = await fetch('https://api.groq.com/openai/v1/audio/speech', {
         method: 'POST',
         headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'canopylabs/orpheus-v1-english', input, voice: GROQ_VOICE, response_format: 'wav' }),
+        body: JSON.stringify({ model: 'canopylabs/orpheus-v1-english', input: CUE + input, voice: GROQ_VOICE, response_format: 'wav' }),
         signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) return { status: res.status, detail: await res.text().catch(() => ''), audio: null };
