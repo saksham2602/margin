@@ -10,6 +10,24 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 // Only these reach the /api handlers in dev (never the browser bundle).
 const SERVER_KEYS = ['GEMINI_', 'GROQ_'];
 
+/**
+ * The server keys, with the project's .env files winning. Vite's loadEnv lets a variable already set on the
+ * machine override .env, so an old key left in the shell or in Windows settings would silently win.
+ */
+function fileEnv(mode: string) {
+  const shell: Record<string, string> = {};
+  for (const k of Object.keys(process.env)) {
+    if (SERVER_KEYS.some((p) => k.startsWith(p))) {
+      shell[k] = process.env[k] ?? '';
+      delete process.env[k];
+    }
+  }
+  const files = loadEnv(mode, process.cwd(), SERVER_KEYS);
+  const merged = { ...shell };
+  for (const [k, v] of Object.entries(files)) if (v) merged[k] = v;
+  return merged;
+}
+
 function apiRoutes(env: Record<string, string>): Plugin {
   for (const [k, v] of Object.entries(env)) if (SERVER_KEYS.some((p) => k.startsWith(p)) && v) process.env[k] = v;
 
@@ -60,7 +78,7 @@ function apiRoutes(env: Record<string, string>): Plugin {
 }
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), apiRoutes(loadEnv(mode, process.cwd(), SERVER_KEYS))],
+  plugins: [react(), apiRoutes(fileEnv(mode))],
   server: { port: 5190 },
   preview: { port: 4190 },
 }));
