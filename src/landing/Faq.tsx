@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
+import { EASE } from '../lib/motion';
 
 const ITEMS = [
   {
@@ -56,7 +57,8 @@ export function Faq() {
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: 'auto', opacity: 1 }}
                     exit={{ height: 0, opacity: 0 }}
-                    transition={{ height: { type: 'spring', stiffness: 300, damping: 22 }, opacity: { duration: 0.2 } }}
+                    // A short eased slide, not a bouncy spring: every frame of a height change re-lays out the page.
+                    transition={{ height: { duration: 0.32, ease: EASE }, opacity: { duration: 0.2 } }}
                   >
                     <p>{item.a}</p>
                   </motion.div>

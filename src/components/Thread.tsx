@@ -1,5 +1,5 @@
 import { motion, useMotionValue, useMotionValueEvent, useScroll, useSpring } from 'motion/react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { reducedMotion } from '../lib/motion';
 
 type P = [number, number];
@@ -8,8 +8,9 @@ type P = [number, number];
  * Centripetal Catmull-Rom through the points, as cubic Béziers. Unlike the uniform form it never
  * overshoots into hooks where dense points (a loop) meet sparse ones (a straight run).
  */
-function smooth(pts: P[]) {
-  if (pts.length < 2) return '';
+function smooth(pts: P[]): { d: string; segs: number[][] } {
+  const segs: number[][] = [];
+  if (pts.length < 2) return { d: '', segs };
   const dist = (a: P, b: P) => Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1]));
   const f = (n: number) => n.toFixed(1);
   let d = `M${f(pts[0][0])} ${f(pts[0][1])}`;
@@ -24,8 +25,45 @@ function smooth(pts: P[]) {
     const c1: P = d1 < 1e-6 ? p1 : ([0, 1].map((k) => (d1 * d1 * p2[k] - d2 * d2 * p0[k] + (2 * d1 * d1 + 3 * d1 * d2 + d2 * d2) * p1[k]) / (3 * d1 * (d1 + d2))) as P);
     const c2: P = d3 < 1e-6 ? p2 : ([0, 1].map((k) => (d3 * d3 * p1[k] - d2 * d2 * p3[k] + (2 * d3 * d3 + 3 * d3 * d2 + d2 * d2) * p2[k]) / (3 * d3 * (d3 + d2))) as P);
     d += `C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(p2[0])} ${f(p2[1])}`;
+    segs.push([p1[0], p1[1], c1[0], c1[1], c2[0], c2[1], p2[0], p2[1]]);
   }
-  return d;
+  return { d, segs };
+}
+
+/**
+ * Running-max y against drawn length, measured straight from the Béziers. Asking the SVG for hundreds of
+ * points along a page-long path took tens of milliseconds; this is plain arithmetic, so a rebuild is cheap.
+ */
+function lengthTable(segs: number[][]) {
+  const STEPS = 12;
+  const ys: number[] = [];
+  const lens: number[] = [];
+  let len = 0;
+  let maxY = -Infinity;
+  let px = segs[0]?.[0] ?? 0;
+  let py = segs[0]?.[1] ?? 0;
+  ys.push(py);
+  lens.push(0);
+  maxY = py;
+  for (const [x0, y0, x1, y1, x2, y2, x3, y3] of segs) {
+    for (let k = 1; k <= STEPS; k++) {
+      const t = k / STEPS;
+      const u = 1 - t;
+      const a = u * u * u;
+      const b = 3 * u * u * t;
+      const c = 3 * u * t * t;
+      const e = t * t * t;
+      const x = a * x0 + b * x1 + c * x2 + e * x3;
+      const y = a * y0 + b * y1 + c * y2 + e * y3;
+      len += Math.hypot(x - px, y - py);
+      maxY = Math.max(maxY, y);
+      ys.push(maxY);
+      lens.push(len);
+      px = x;
+      py = y;
+    }
+  }
+  return { ys: Float32Array.from(ys), lens: Float32Array.from(lens), total: len || 1 };
 }
 
 /**
@@ -111,14 +149,27 @@ export function Thread({ children }: { children: ReactNode }) {
       const under = Math.max(closing.b, btn.b) + 46;
       pts.push([x, closing.b - 10], [x + 26, under - 12], [x + 120, under], [btn.cx - 90, under], [btn.cx - 12, btn.b + 26], [btn.cx, btn.b + 3]);
 
-      setD(smooth(pts.map(([x, y]) => [Math.max(4, Math.min(W - 4, x)), Math.max(-10, Math.min(H, y))] as P)));
+      const route = smooth(pts.map(([x, y]) => [Math.max(4, Math.min(W - 4, x)), Math.max(-10, Math.min(H, y))] as P));
+      table.current = lengthTable(route.segs);
+      setD(route.d);
       setSize({ w: W, h: H });
+      follow();
     };
     build();
-    const ro = new ResizeObserver(build);
+    // Rebuilding samples the whole page-long path, so it waits until the page has stopped changing size:
+    // an opening accordion or a window drag resizes on every frame, and rebuilding each time stalls them.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = () => {
+      clearTimeout(timer);
+      timer = setTimeout(build, 160);
+    };
+    const ro = new ResizeObserver(settle);
     ro.observe(el);
     document.fonts?.ready.then(build);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      clearTimeout(timer);
+    };
   }, []);
 
   const follow = () => {
@@ -141,25 +192,6 @@ export function Thread({ children }: { children: ReactNode }) {
     raw.set(t.lens[lo] / t.total);
   };
 
-  // Rebuild the table whenever the route changes.
-  useEffect(() => {
-    const path = line.current;
-    if (!path || !d) return;
-    const total = path.getTotalLength();
-    const n = 800;
-    const ys = new Float32Array(n + 1);
-    const lens = new Float32Array(n + 1);
-    let maxY = -Infinity;
-    for (let i = 0; i <= n; i++) {
-      const len = (total * i) / n;
-      maxY = Math.max(maxY, path.getPointAtLength(len).y);
-      ys[i] = maxY;
-      lens[i] = len;
-    }
-    table.current = { ys, lens, total };
-    follow();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d]);
   useMotionValueEvent(scrollY, 'change', follow);
 
   return (
