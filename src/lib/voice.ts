@@ -31,7 +31,27 @@ export type VoiceState =
   | { mode: 'speaking'; key: string; at: number; total: number; loading: boolean };
 
 type Item = { text: string; onStart?: () => void };
-type ListenOpts = { onText: (text: string) => void; onFinal: (text: string) => void; hint?: string };
+/** Who started a session, and what to do if something else stops it (`next` names whoever takes over). */
+type Owned = { owner?: string; onStop?: (next?: string) => void };
+type ListenOpts = Owned & {
+  onText: (text: string) => void;
+  onFinal: (text: string) => void;
+  /** The document's title, a spelling hint for the transcript. */
+  hint?: string;
+  /** How long to wait for speech before giving up. */
+  wait?: number;
+  /** What the island says while waiting. */
+  label?: string;
+  /** Keep the microphone open afterwards (a conversation), until `voice.release()`. */
+  hold?: boolean;
+  /** Nothing was said (or nothing intelligible). Without it, the island says "Didn't catch that". */
+  onNothing?: () => void;
+  /** The mic or the transcription failed; the island has already said why. */
+  onFail?: () => void;
+  /** Use the browser's own recognition where there is one (free, no Gemini quota), e.g. for a wake word. */
+  prefer?: 'browser';
+};
+type SayOpts = Owned & { onDone?: () => void };
 
 let state: VoiceState = { mode: 'idle' };
 const subs = new Set<() => void>();
@@ -41,6 +61,13 @@ const emit = (next: VoiceState) => {
 };
 // Every session gets a token; callbacks from a session that has since been stopped are ignored.
 let token = 0;
+let session: Owned | null = null;
+/** A session finished by itself: drop its stop hook before handing over to its own callbacks. */
+const settle = (mine: number) => {
+  if (mine === token) session = null;
+};
+// The microphone, kept open across the turns of a conversation.
+let held: MediaStream | null = null;
 let rec: Recognition | null = null;
 let current: SpeechSynthesisUtterance | null = null;
 let recording: { finish: () => void; cancel: () => void } | null = null;
@@ -99,16 +126,25 @@ function toBase64(blob: Blob) {
 /** Records until the speaker pauses, then has Gemini write it down. Resolves false if it couldn't start. */
 async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean> {
   let stream: MediaStream;
+  const release = () => {
+    if (stream !== held) stream.getTracks().forEach((t) => t.stop());
+  };
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    stream =
+      held && held.getAudioTracks().some((t) => t.readyState === 'live')
+        ? held
+        : await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    if (opts.hold) held = stream;
   } catch (err) {
     if (mine !== token) return true;
     emit({ mode: 'idle' });
+    settle(mine);
     micError((err as DOMException).name);
+    opts.onFail?.();
     return true;
   }
   if (mine !== token) {
-    stream.getTracks().forEach((t) => t.stop());
+    release();
     return true;
   }
   const type = RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported?.(t)) ?? '';
@@ -116,14 +152,14 @@ async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean
   try {
     recorder = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
   } catch {
-    stream.getTracks().forEach((t) => t.stop());
+    release();
     return false;
   }
 
   // Level meter and pause detection from the same analyser.
   const ctx = wakeMeter();
   if (!ctx) {
-    stream.getTracks().forEach((t) => t.stop());
+    release();
     return false;
   }
   const analyser = ctx.createAnalyser();
@@ -145,7 +181,7 @@ async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean
     clearInterval(meter);
     setLevel(0);
     source.disconnect();
-    stream.getTracks().forEach((t) => t.stop());
+    release();
   };
   const meter = window.setInterval(() => {
     analyser.getFloatTimeDomainData(buf);
@@ -169,7 +205,7 @@ async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean
     }
     setLevel(Math.min(1, rms / 0.1));
     const elapsed = now - started;
-    if ((heard && now - lastVoice > SILENCE_MS) || (!heard && elapsed > WAIT_MS) || elapsed > MAX_MS) finish();
+    if ((heard && now - lastVoice > SILENCE_MS) || (!heard && elapsed > (opts.wait ?? WAIT_MS)) || elapsed > MAX_MS) finish();
   }, 40);
 
   const finish = () => {
@@ -194,7 +230,8 @@ async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean
     // A quiet voice that never crossed the threshold still gets a try if there was some sound in it.
     if (!heard && !(manual && performance.now() - started > 600) && voiced < 120) {
       emit({ mode: 'idle' });
-      return micError('no-speech');
+      settle(mine);
+      return opts.onNothing ? opts.onNothing() : micError('no-speech');
     }
     emit({ mode: 'transcribing' });
     island.set({ mode: 'thinking', label: 'Writing it down' });
@@ -216,18 +253,20 @@ async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean
     }
     if (mine !== token) return;
     emit({ mode: 'idle' });
+    settle(mine);
     if (failed) {
       serverHearUntil = Date.now() + 60_000;
-      return island.set({ mode: 'error', label: Ctor() ? 'Try the mic again' : 'Couldn’t write that down' }, 2600);
+      island.set({ mode: 'error', label: Ctor() ? 'Try the mic again' : 'Couldn’t write that down' }, 2600);
+      return opts.onFail?.();
     }
-    if (!text) return micError('no-speech');
+    if (!text) return opts.onNothing ? opts.onNothing() : micError('no-speech');
     island.set({ mode: 'idle' });
     opts.onText(text);
     opts.onFinal(text);
   };
   recorder.start(250);
   emit({ mode: 'listening', heard: false });
-  island.set({ mode: 'voice', label: 'Listening' });
+  island.set({ mode: 'voice', label: opts.label ?? 'Listening' });
   return true;
 }
 
@@ -236,7 +275,9 @@ function listenWithBrowser(mine: number, opts: ListenOpts) {
   const R = Ctor();
   if (!R) {
     emit({ mode: 'idle' });
-    return island.set({ mode: 'error', label: 'Voice isn’t available here' }, 2600);
+    settle(mine);
+    island.set({ mode: 'error', label: 'Voice isn’t available here' }, 2600);
+    return opts.onFail?.();
   }
   const r = new R();
   rec = r;
@@ -266,18 +307,26 @@ function listenWithBrowser(mine: number, opts: ListenOpts) {
     if (mine !== token) return;
     rec = null;
     emit({ mode: 'idle' });
+    settle(mine);
     if (heard) {
       island.set({ mode: 'idle' });
       opts.onFinal(heard);
-    } else if (failed !== 'aborted') micError(failed);
+    } else if (failed === 'aborted') return;
+    else if (!failed || failed === 'no-speech') opts.onNothing ? opts.onNothing() : micError('no-speech');
+    else {
+      micError(failed);
+      opts.onFail?.();
+    }
   };
   emit({ mode: 'listening', heard: false });
-  island.set({ mode: 'voice', label: 'Listening' });
+  island.set({ mode: 'voice', label: opts.label ?? 'Listening' });
   try {
     r.start();
   } catch {
     emit({ mode: 'idle' });
+    settle(mine);
     island.set({ mode: 'error', label: 'Voice isn’t available here' }, 2600);
+    opts.onFail?.();
   }
 }
 
@@ -300,14 +349,9 @@ function pickVoice() {
 if (typeof speechSynthesis !== 'undefined') speechSynthesis.getVoices();
 
 const clean = (t: string) => t.replace(/^•\s*/, '').replace(/\s+/g, ' ').trim();
-const finished = () => {
-  current = null;
-  emit({ mode: 'idle' });
-  island.set({ mode: 'done', label: 'Finished reading' }, 1800);
-};
 
 /** Reads items with the browser's voice from `from` on, one utterance each (Chrome cuts long ones off). */
-function sayWithBrowser(mine: number, key: string, items: Item[], from: number) {
+function sayWithBrowser(mine: number, key: string, items: Item[], from: number, finished: () => void) {
   if (!('speechSynthesis' in window)) return finished();
   island.set({ mode: 'voice', label: 'Reading aloud' });
   const v = pickVoice();
@@ -408,7 +452,7 @@ function unlockPlayer() {
   return player;
 }
 
-async function sayWithGemini(mine: number, key: string, items: Item[], audio: HTMLAudioElement) {
+async function sayWithGemini(mine: number, key: string, items: Item[], audio: HTMLAudioElement, finished: () => void) {
   const chunks = chunk(items);
   const ready = new Set<number>();
   const load = (c: number) => {
@@ -431,7 +475,7 @@ async function sayWithGemini(mine: number, key: string, items: Item[], audio: HT
     } catch {
       if (mine !== token) return;
       // Gemini is out for now: the browser voice picks up exactly where this left off.
-      return sayWithBrowser(mine, key, items, firstItem);
+      return sayWithBrowser(mine, key, items, firstItem, finished);
     }
     if (mine !== token) return;
     load(c + 1);
@@ -439,7 +483,7 @@ async function sayWithGemini(mine: number, key: string, items: Item[], audio: HT
     const ok = await playChunk(mine, key, items, ch, url, audio);
     if (!ok) {
       if (mine !== token) return;
-      return sayWithBrowser(mine, key, items, firstItem);
+      return sayWithBrowser(mine, key, items, firstItem, finished);
     }
   }
   if (mine === token) finished();
@@ -496,9 +540,14 @@ export const voice = {
   canListen: () => canRecord() || Boolean(Ctor()),
   canSpeak: () => canPlay() || (typeof window !== 'undefined' && 'speechSynthesis' in window),
 
-  /** Stops everything: recording (discarding it), recognition and reading aloud. */
-  stop() {
+  /**
+   * Stops everything: recording (discarding it), recognition and reading aloud. `next` names whoever is
+   * taking over, so the session being stopped can tell an interruption from a hand-over.
+   */
+  stop(next?: string) {
     token++;
+    const was = session;
+    session = null;
     recording?.cancel();
     recording = null;
     rec?.abort();
@@ -515,6 +564,34 @@ export const voice = {
       emit({ mode: 'idle' });
       island.set({ mode: 'idle' });
     }
+    was?.onStop?.(next);
+  },
+
+  /** Closes a microphone kept open for a conversation. */
+  release() {
+    held?.getTracks().forEach((t) => t.stop());
+    held = null;
+  },
+
+  /** A short two-note chime: rising when Margin starts listening, falling when a conversation ends. */
+  chime(kind: 'open' | 'close') {
+    const ctx = wakeMeter();
+    if (!ctx) return 0;
+    const notes = kind === 'open' ? [587, 880] : [784, 523];
+    notes.forEach((f, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      const t = ctx.currentTime + 0.02 + i * 0.09;
+      o.type = 'sine';
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.06, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+      o.connect(g).connect(ctx.destination);
+      o.start(t);
+      o.stop(t + 0.26);
+    });
+    return 360;
   },
 
   /** "I'm done talking": ends a recording and writes it down now rather than waiting for the pause. */
@@ -526,13 +603,14 @@ export const voice = {
 
   /** Ask out loud. `onText` shows what was heard; `onFinal` gets the whole question once it's written down. */
   listen(opts: ListenOpts) {
-    voice.stop();
+    voice.stop(opts.owner);
     const mine = ++token;
+    session = { owner: opts.owner, onStop: opts.onStop };
     if (canRecord()) wakeMeter();
     emit({ mode: 'listening', heard: false });
-    island.set({ mode: 'voice', label: 'Listening' });
+    island.set({ mode: 'voice', label: opts.label ?? 'Listening' });
     void (async () => {
-      const server = canRecord() && Date.now() > serverHearUntil && (await isLive());
+      const server = canRecord() && !(opts.prefer === 'browser' && Ctor()) && Date.now() > serverHearUntil && (await isLive());
       if (mine !== token) return;
       if (server && (await listenWithGemini(mine, opts))) return;
       if (mine === token) listenWithBrowser(mine, opts);
@@ -554,18 +632,27 @@ export const voice = {
    * Reads items aloud (a sentence or an answer part each), calling `onStart` as each begins so the page
    * can follow along.
    */
-  say(key: string, items: Item[]) {
+  say(key: string, items: Item[], opts: SayOpts = {}) {
     if (!items.length) return;
-    voice.stop();
+    voice.stop(opts.owner ?? key);
     const mine = ++token;
+    session = { owner: opts.owner ?? key, onStop: opts.onStop };
+    const finished = () => {
+      if (mine !== token) return;
+      current = null;
+      emit({ mode: 'idle' });
+      settle(mine);
+      island.set({ mode: 'done', label: 'Finished reading' }, 1800);
+      opts.onDone?.();
+    };
     const audio = canPlay() ? unlockPlayer() : null;
     emit({ mode: 'speaking', key, at: 0, total: items.length, loading: true });
     island.set({ mode: 'voice', label: 'Getting the voice ready' });
     void (async () => {
       const server = audio && Date.now() > serverSpeechUntil && (await isLive());
       if (mine !== token) return;
-      if (server) sayWithGemini(mine, key, items, audio);
-      else sayWithBrowser(mine, key, items, 0);
+      if (server) sayWithGemini(mine, key, items, audio, finished);
+      else sayWithBrowser(mine, key, items, 0, finished);
     })();
   },
 };
@@ -578,4 +665,7 @@ export function useVoice() {
 }
 
 // Leaving the page mid-sentence would otherwise keep talking in some browsers.
-if (typeof window !== 'undefined') window.addEventListener('pagehide', () => voice.stop());
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => {
+    voice.stop();
+    voice.release();
+  });

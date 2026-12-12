@@ -18,7 +18,8 @@ const json = (data: unknown, status = 200) =>
 
 const PROMPT = (title: string) => `Transcribe this clip. It is someone asking a question out loud about a document titled "${title || 'Untitled'}".
 Write down exactly what they said, word for word, as one line of plain text with normal punctuation. Do not add, reword or answer anything.
-The title is only a spelling hint for names and terms they actually say; never add words from it. Leave out filler like "um" and false starts.
+The title is only a spelling hint for names and terms they actually say; never add words from it.
+They may address the assistant by its name, Margin (as in "Hey Margin"); always spell that name "Margin". Leave out filler like "um" and false starts.
 If nothing intelligible is said, reply with an empty line. Reply with the words only: no quotes, no labels, no commentary.`;
 
 export async function POST(request: Request) {

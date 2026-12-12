@@ -14,6 +14,7 @@ import { sampleDoc, SAMPLES, savedAnswer, savedQuestions } from '../samples';
 import { Chat, numberCites } from './Chat';
 import { DocPane, type DocPaneHandle } from './DocPane';
 import { Start } from './Start';
+import { useTalk } from './useTalk';
 
 const QUICK = ['Summarise this in five points', 'List the key dates and numbers', 'What is the main point?', 'What questions does this leave open?'];
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -154,7 +155,7 @@ export function Reader() {
   }, [key]);
 
   const ask = useCallback(
-    async (question: string) => {
+    async (question: string): Promise<Exchange | undefined> => {
       if (!doc || pending) return;
       const askedOn = doc.id;
       const ctrl = new AbortController();
@@ -195,10 +196,12 @@ export function Reader() {
         library.save(doc, next);
         setRecent(library.list());
         const first = numberCites(answer)[0];
-        if (first && !narrow) later(() => cite(first, 1, ex.id), Math.min(1400, answerText(answer).split(' ').length * 18 + 300));
+        // While the answer is being read aloud (Talk), the jump is quiet: no focus taken, the island keeps talking.
+        if (first && !narrow) later(() => cite(first, 1, ex.id, voice.get().mode === 'speaking'), Math.min(1400, answerText(answer).split(' ').length * 18 + 300));
       } else {
         island.set({ mode: 'error', label: 'No answer this time' }, 3200);
       }
+      return ex;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [doc, pending, chat, live, narrow],
@@ -260,6 +263,29 @@ export function Reader() {
     if (narrow) setSheet('peek');
     voice.say('doc', docItems());
   };
+
+  // Talk: hands-free questions and spoken answers.
+  const talk = useTalk({
+    title: doc?.title ?? '',
+    ask,
+    parts: (ex) => {
+      const order = ex.answer ? numberCites(ex.answer) : [];
+      return (ex.answer?.segments ?? []).map((seg) => {
+        const sid = seg.cites[0];
+        return { text: seg.text, onStart: sid ? () => cite(sid, order.indexOf(sid) + 1, ex.id, true) : undefined };
+      });
+    },
+    offers: (ex) => {
+      if (!doc) return [];
+      if (!ex) return suggestions;
+      const asked = new Set([...chat.map((c) => c.q.toLowerCase()), ex.q.toLowerCase()]);
+      // Without a key only the saved questions can be answered, so those are the ones worth offering.
+      const pool = doc.sampleId && live === false ? savedQuestions(doc) : (ex.answer?.followups ?? []);
+      return pool.filter((f) => !asked.has(f.toLowerCase()));
+    },
+    onHeard: setQ,
+  });
+  const canTalk = voice.canListen() && voice.canSpeak();
 
   const margin = useMemo(() => {
     const map = new Map<string, number[]>();
@@ -346,7 +372,9 @@ export function Reader() {
   // ⌘K for the palette, / to jump to the question box.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && voice.get().mode !== 'idle' && !/textarea|input/i.test((e.target as HTMLElement).tagName)) {
+      if (e.key === 'Escape' && talk.on && !/textarea|input/i.test((e.target as HTMLElement).tagName)) {
+        talk.end();
+      } else if (e.key === 'Escape' && voice.get().mode !== 'idle' && !/textarea|input/i.test((e.target as HTMLElement).tagName)) {
         voice.stop();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -358,7 +386,7 @@ export function Reader() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [doc]);
+  }, [doc, talk.on]);
 
   const commands: Command[] = [
     ...(doc
@@ -398,6 +426,7 @@ export function Reader() {
                 askBox.current?.focus();
               },
             },
+            ...(canTalk ? [talk.on ? { label: 'End talk', tone: 'stop' as const, run: talk.end } : { label: 'Talk', run: talk.start }] : []),
             ...(voice.canSpeak() ? [readingDoc ? { label: 'Stop reading', tone: 'stop' as const, run: () => voice.stop() } : { label: 'Listen', run: listenDoc }] : []),
             { label: 'Top', run: () => pane.current?.top() },
             { label: 'Library', hint: '⌘K', run: () => setPalette(true) },
@@ -467,7 +496,34 @@ export function Reader() {
             )}
             <div className="chat__head">
               <h2>Questions</h2>
-              <span>{chat.length ? `${chat.length} asked` : live === null ? '' : live ? 'Live · Gemini' : 'Saved answers'}</span>
+              <div className="chat__side">
+                <span>{chat.length ? `${chat.length} asked` : live === null ? '' : live ? 'Live · Gemini' : 'Saved answers'}</span>
+                {canTalk && (
+                  <button
+                    className={`talk ${talk.on ? 'is-on' : ''}`}
+                    onClick={talk.on ? talk.end : talk.start}
+                    aria-pressed={talk.on}
+                    title={talk.on ? 'End the conversation (Esc)' : 'Talk to Margin hands-free: ask out loud, hear the answer, keep going'}
+                  >
+                    {talk.on ? (
+                      <span className="island__bars ex__bars" aria-hidden>
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    ) : (
+                      <svg viewBox="0 0 20 20" aria-hidden>
+                        <path d="M3 10h1.5M6.5 7v6M10 4.5v11M13.5 7v6M16.5 10H17" />
+                      </svg>
+                    )}
+                    {talk.on ? 'End talk' : 'Talk'}
+                  </button>
+                )}
+                <span className="sr-only" aria-live="polite">
+                  {{ off: '', listening: 'Margin is listening', waiting: 'Say Hey Margin to ask again', thinking: 'Margin is finding the answer', speaking: 'Margin is answering' }[talk.phase]}
+                </span>
+              </div>
             </div>
             <Chat
               doc={doc}
@@ -482,7 +538,7 @@ export function Reader() {
               activeCite={activeCite}
             />
             <div className="chat__ask" onFocus={() => narrow && setSheet('open')}>
-              <AskBar ref={askBox} value={q} onChange={setQ} onSubmit={ask} busy={Boolean(pending)} placeholder="Ask about this document" mic micHint={doc?.title} />
+              <AskBar ref={askBox} value={q} onChange={setQ} onSubmit={ask} busy={Boolean(pending)} placeholder="Ask about this document" mic micHint={doc?.title} onMic={talk.on ? talk.interrupt : undefined} listenHint={talk.phase === 'waiting' ? 'Say “Hey Margin”, then your question' : undefined} />
             </div>
           </motion.aside>
         </div>

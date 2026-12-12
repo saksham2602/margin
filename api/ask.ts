@@ -25,7 +25,7 @@ const SYSTEM = `You are Margin, a careful reading assistant. You answer question
 The document is given as numbered sentences, one per line, like "[p3s2] text".
 
 Reply with JSON only, in exactly this shape:
-{"answer":[{"text":"...","cites":["p3s2"]}],"followups":["...","...","..."]}
+{"answer":[{"text":"...","cites":["p3s2"]}],"followups":[{"q":"...","cites":["p7s1"]}]}
 
 Rules:
 - "answer" is a list of short segments that read as continuous prose when joined with spaces. Keep the whole answer under 120 words unless the question asks for detail.
@@ -33,7 +33,7 @@ Rules:
 - Never use outside knowledge. If the document does not answer the question, say so plainly in one segment with "cites": [] and suggest what the document does cover.
 - For lists, make each item its own segment, starting with "• ".
 - Plain text only: no markdown, no headings, no ids inside "text".
-- "followups" are three short, specific questions this document can answer, each under 9 words.`;
+- "followups" are three short questions a reader is likely to ask next, related to this answer, each under 9 words. The document must answer each one: "cites" lists the 1–3 sentences that answer it. Each must ask about something new: not a rewording of the question or of one another. Never suggest a question the document can't answer, and never repeat a question already asked.`;
 
 function buildPrompt(body: Required<Pick<AskBody, 'sentences' | 'question'>> & AskBody) {
   let doc = '';
@@ -58,7 +58,18 @@ function buildPrompt(body: Required<Pick<AskBody, 'sentences' | 'question'>> & A
 
 type Parsed = { answer: { text: string; cites: string[] }[]; followups: string[] };
 
-function parse(raw: string, ids: Set<string>): Parsed | null {
+/** "What time does it open?" after "When does it open?" is the same question; offering it again is noise. */
+function sameQuestion(a: string, b: string) {
+  const words = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9£$%]+/g)?.filter((w) => w.length > 2 && !/^(the|and|does|did|what|when|who|how|why|which|this|that|for|are|its|get|got|many|much|can|you|your|there|any)$/.test(w)));
+  const x = words(a);
+  const y = words(b);
+  if (!x.size || !y.size) return a.trim().toLowerCase() === b.trim().toLowerCase();
+  let shared = 0;
+  x.forEach((w) => y.has(w) && shared++);
+  return shared / Math.min(x.size, y.size) >= 0.75;
+}
+
+function parse(raw: string, ids: Set<string>, question: string): Parsed | null {
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
   if (start < 0 || end < start) return null;
@@ -79,7 +90,16 @@ function parse(raw: string, ids: Set<string>): Parsed | null {
     })
     .filter((s) => s.text);
   if (!answer.length) return null;
-  const followups = Array.isArray(d.followups) ? d.followups.filter((f): f is string => typeof f === 'string').slice(0, 3) : [];
+  // A follow-up is kept only if it points at real sentences that answer it, so Margin never offers a
+  // question she can't answer.
+  const followups = Array.isArray(d.followups)
+    ? d.followups
+        .map((f) => f as { q?: unknown; cites?: unknown })
+        .filter((f) => typeof f?.q === 'string' && f.q.trim() && Array.isArray(f.cites) && f.cites.some((c) => typeof c === 'string' && ids.has(c)))
+        .map((f) => (f.q as string).trim())
+        .filter((q) => !sameQuestion(q, question))
+        .slice(0, 3)
+    : [];
   return { answer, followups };
 }
 
@@ -134,7 +154,7 @@ export async function POST(request: Request) {
 
     const data = (await res.json().catch(() => null)) as { candidates?: { content?: { parts?: { text?: string }[] } }[] } | null;
     const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-    const parsed = parse(text, ids);
+    const parsed = parse(text, ids, question);
     if (parsed) return json({ ...parsed, model });
     lastStatus = 422;
   }

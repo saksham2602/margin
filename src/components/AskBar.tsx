@@ -18,13 +18,17 @@ type Props = {
   mic?: boolean;
   /** The document's title, so names from it are spelled right when a spoken question is written down. */
   micHint?: string;
+  /** Replaces what the mic does when nothing is being recorded (during a conversation, it cuts in). */
+  onMic?: () => void;
+  /** What the box says while listening, before any speech (e.g. "Say “Hey Margin”"). */
+  listenHint?: string;
 };
 
 export type AskBarHandle = { focus: () => void };
 
 /** Question field: autosizing, cycling placeholder, Enter to send, Shift+Enter for a new line. */
 export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
-  { value, onChange, onSubmit, busy, disabled, prompts, placeholder = 'Ask about this document', chip, size = 'md', label = 'Your question', mic, micHint },
+  { value, onChange, onSubmit, busy, disabled, prompts, placeholder = 'Ask about this document', chip, size = 'md', label = 'Your question', mic, micHint, onMic, listenHint },
   ref,
 ) {
   const area = useRef<HTMLTextAreaElement>(null);
@@ -43,6 +47,7 @@ export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
   const toggleMic = () => {
     if (listening) return voice.finish();
     if (transcribing) return voice.stop();
+    if (onMic) return onMic();
     // Speech is added after anything already typed, so a half-written question can be finished out loud.
     const before = value.trim() ? value.trimEnd() + ' ' : '';
     voice.listen({
@@ -72,7 +77,7 @@ export const AskBar = forwardRef<AskBarHandle, Props>(function AskBar(
   const hint = listening
     ? v.heard
       ? 'Listening… pause when you’re done'
-      : 'Listening… ask your question'
+      : (listenHint ?? 'Listening… ask your question')
     : transcribing
       ? 'Writing it down…'
       : prompts?.length
