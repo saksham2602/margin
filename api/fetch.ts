@@ -66,6 +66,25 @@ function looksLikeData(p: string) {
   return symbols >= 8 && symbols / p.length > 0.06; // a few quotation marks in a sentence are just prose
 }
 
+/**
+ * True when what came out of a page reads like navigation, link lists and scraps rather than an
+ * article: little of it is full sentences, much of it is short lines, or the same lines repeat.
+ */
+function messy(paragraphs: string[]) {
+  const body = paragraphs.filter((p) => !p.startsWith('# '));
+  if (!body.length) return true;
+  const chars = body.reduce((n, p) => n + p.length, 0);
+  const prose = (p: string) => {
+    const words = p.split(' ');
+    const avg = p.replace(/\s/g, '').length / words.length;
+    return words.length >= 8 && /[.!?"”’)]$/.test(p) && avg > 2.8 && avg < 9;
+  };
+  const proseShare = body.filter(prose).reduce((n, p) => n + p.length, 0) / chars;
+  const shortShare = body.filter((p) => p.length < 60).length / body.length;
+  const repeatShare = 1 - new Set(body.map((p) => p.toLowerCase())).size / body.length;
+  return proseShare < 0.45 || shortShare > 0.6 || repeatShare > 0.25;
+}
+
 function toParagraphs(html: string) {
   const body = pick(html);
   // Stop at the first back-matter heading (References, External links, ...).
@@ -150,20 +169,23 @@ export async function POST(request: Request) {
     if (!(await publicHost(url))) return json({ error: 'Margin can only open public web pages.' }, 400);
     res = null;
   }
-  if (!res) return json({ error: 'The page took too long to answer. Try again, or save it as a PDF and drop it in.' }, 504);
-  if (!res.ok) return json({ error: `The site said no (HTTP ${res.status}). Some sites block readers; save it as a PDF instead.` }, 502);
+  if (!res) return json({ error: 'The page took too long to answer. Try again, or copy its text and paste it in instead.' }, 504);
+  if (!res.ok) return json({ error: `The site said no (HTTP ${res.status}). Some sites block readers like Margin; copy the article’s text and paste it in instead.` }, 502);
 
   const type = res.headers.get('content-type') ?? '';
   if (type.includes('pdf')) return json({ error: 'That link is a PDF. Download it and drop the file in.' }, 415);
-  if (!/html|text\/plain/.test(type)) return json({ error: 'That link isn’t a web page Margin can read.' }, 415);
-  if (Number(res.headers.get('content-length') ?? 0) > MAX_BYTES) return json({ error: 'That page is too large to read here.' }, 413);
+  if (!/html|text\/plain/.test(type)) return json({ error: 'That link isn’t a web page Margin can read. If you can copy its text, paste it in instead.' }, 415);
+  if (Number(res.headers.get('content-length') ?? 0) > MAX_BYTES) return json({ error: 'That page is too large to fetch here. Copy the part you want and paste it in instead.' }, 413);
 
   const html = (await res.text()).slice(0, MAX_BYTES);
   const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '').replace(/\s+/g, ' ').trim() || url.hostname;
   const paragraphs = type.includes('text/plain') ? html.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).filter(Boolean) : toParagraphs(html);
 
   if (paragraphs.join(' ').length < 400) {
-    return json({ error: 'Margin couldn’t find much text on that page. It may need JavaScript or a login.' }, 422);
+    return json({ error: 'Margin couldn’t find much text on that page. It may need JavaScript or a login. Open it yourself, copy the text, and paste it in instead.' }, 422);
   }
-  return json({ title: title.slice(0, 160), paragraphs, source: url.hostname.replace(/^www\./, '') });
+  // Repeated lines (cookie notices, "Share", "Read more") say nothing new the second time.
+  const seen = new Set<string>();
+  const unique = paragraphs.filter((p) => !seen.has(p) && seen.add(p));
+  return json({ title: title.slice(0, 160), paragraphs: unique, source: url.hostname.replace(/^www\./, ''), ...(messy(paragraphs) ? { messy: true } : {}) });
 }

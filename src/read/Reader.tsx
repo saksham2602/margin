@@ -4,7 +4,7 @@ import { AskBar, type AskBarHandle } from '../components/AskBar';
 import { Bar } from '../components/Bar';
 import { Palette, type Command } from '../components/Palette';
 import { answerText, askLive, ERROR_COPY, isLive, type Answer, type AskError } from '../lib/answer';
-import { buildDoc, paraOf, type Doc } from '../lib/doc';
+import { buildDoc, paraOf, readPasted, type Doc } from '../lib/doc';
 import { island, useIslandDeck } from '../lib/island';
 import { library, type Exchange } from '../lib/library';
 import { EASE, reducedMotion } from '../lib/motion';
@@ -43,6 +43,8 @@ export function Reader() {
   const [live, setLive] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A link that came through but reads badly, held until the visitor chooses to open it anyway.
+  const [rough, setRough] = useState<Doc | null>(null);
   const [q, setQ] = useState('');
   const [palette, setPalette] = useState(false);
   const [recent, setRecent] = useState(() => library.list());
@@ -94,6 +96,7 @@ export function Reader() {
     setMarked(null);
     setActiveCite(null);
     setError(null);
+    setRough(null);
     setSheet('peek');
     library.save(d, history);
     setRecent(library.list());
@@ -325,7 +328,8 @@ export function Reader() {
 
   // Loading a PDF or a link.
   const fromFile = async (file: File) => {
-    if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) return setError('That file isn’t a PDF. Margin reads PDFs and web links.');
+    setRough(null);
+    if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) return setError('That file isn’t a PDF. Margin reads PDFs, web links and pasted text.');
     if (file.size > 40 * 1024 * 1024) return setError('That PDF is over 40 MB. Try a smaller one.');
     setLoading(true);
     setError(null);
@@ -341,7 +345,7 @@ export function Reader() {
       island.set({ mode: 'error', label: 'Couldn’t read that PDF' }, 3000);
       setError(
         (e as Error)?.message === 'empty'
-          ? 'Margin found almost no text in that PDF. It may be a scan; scanned pages aren’t supported yet.'
+          ? 'Margin found almost no text in that PDF. It may be a scan; scanned pages aren’t supported yet. If you can copy its text, paste it in instead.'
           : 'That PDF couldn’t be opened. It may be damaged or password-protected.',
       );
     } finally {
@@ -349,24 +353,45 @@ export function Reader() {
     }
   };
 
+  const openNew = (d: Doc) => {
+    setRough(null);
+    library.save(d, []);
+    navigate(`/read?doc=${d.id}`);
+  };
+
   const fromLink = async (raw: string) => {
     const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
     setLoading(true);
     setError(null);
+    setRough(null);
     island.set({ mode: 'thinking', label: `Fetching ${url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}` });
     try {
       const res = await fetch('/api/fetch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) });
-      const data = (await res.json().catch(() => ({}))) as { error?: string; title?: string; paragraphs?: string[]; source?: string };
-      if (!res.ok || !data.paragraphs) throw new Error(data.error ?? 'That page couldn’t be read. Try again, or save it as a PDF and drop it in.');
+      const data = (await res.json().catch(() => ({}))) as { error?: string; title?: string; paragraphs?: string[]; source?: string; messy?: boolean };
+      if (!res.ok || !data.paragraphs) throw new Error(data.error ?? 'That page couldn’t be read. Copy its text and paste it in instead.');
       const d = buildDoc({ title: data.title ?? url, source: `Web page · ${data.source}`, kind: 'link' }, data.paragraphs);
-      library.save(d, []);
-      navigate(`/read?doc=${d.id}`);
+      if (data.messy) {
+        island.set({ mode: 'error', label: 'That page came through messy' }, 3000);
+        setRough(d);
+        setError('Most of what came through from that page is menus, links or scraps rather than readable text, so answers about it would be shaky. Copy the article’s text and paste it in instead.');
+        return;
+      }
+      openNew(d);
     } catch (e) {
       island.set({ mode: 'error', label: 'Couldn’t open that link' }, 3000);
       setError((e as Error).message.includes('fetch') ? ERROR_COPY.offline : (e as Error).message);
     } finally {
       setLoading(false);
     }
+  };
+
+  const fromText = (raw: string) => {
+    setError(null);
+    setRough(null);
+    const { title, paragraphs } = readPasted(raw);
+    if (paragraphs.join(' ').length < 200) return setError('That’s only a few lines. Paste a bit more of the text.');
+    const words = paragraphs.join(' ').split(/\s+/).length;
+    openNew(buildDoc({ title, source: `Pasted text · ${words.toLocaleString()} words`, kind: 'text' }, paragraphs));
   };
 
   // ⌘K for the palette, / to jump to the question box.
@@ -547,6 +572,8 @@ export function Reader() {
           <Start
             onFile={fromFile}
             onLink={fromLink}
+            onText={fromText}
+            onAnyway={rough ? () => openNew(rough) : undefined}
             onSample={(id) => navigate(`/read?sample=${id}`)}
             onOpen={(id) => navigate(`/read?doc=${id}`)}
             onRemove={(id) => {

@@ -1,6 +1,6 @@
 import { motion } from 'motion/react';
-import { useRef, useState } from 'react';
-import { readingMinutes } from '../lib/doc';
+import { useEffect, useRef, useState } from 'react';
+import { MAX_PASTE, readingMinutes } from '../lib/doc';
 import type { Entry } from '../lib/library';
 import { EASE, reducedMotion } from '../lib/motion';
 import { SAMPLES } from '../samples';
@@ -11,6 +11,9 @@ const REDUCE = reducedMotion();
 type Props = {
   onFile: (f: File) => void;
   onLink: (url: string) => void;
+  onText: (text: string) => void;
+  /** Set when a link came through but reads badly: opens what was found anyway. */
+  onAnyway?: () => void;
   onSample: (id: string) => void;
   onOpen: (id: string) => void;
   onRemove: (id: string) => void;
@@ -19,10 +22,27 @@ type Props = {
   error: string | null;
 };
 
-export function Start({ onFile, onLink, onSample, onOpen, onRemove, recent, busy, error }: Props) {
+export function Start({ onFile, onLink, onText, onAnyway, onSample, onOpen, onRemove, recent, busy, error }: Props) {
   const [url, setUrl] = useState('');
+  const [text, setText] = useState('');
+  const [mode, setMode] = useState<'link' | 'text'>('link');
+  const [tried, setTried] = useState<'file' | 'link' | 'text' | null>(null);
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const linkBox = useRef<HTMLInputElement>(null);
+  const pasteBox = useRef<HTMLTextAreaElement>(null);
+  const switched = useRef(false);
+
+  // Moving between the link and the paste box carries focus with it (but not on first load).
+  useEffect(() => {
+    if (!switched.current) return;
+    (mode === 'text' ? pasteBox : linkBox).current?.focus();
+  }, [mode]);
+  const show = (m: 'link' | 'text') => {
+    switched.current = true;
+    setMode(m);
+  };
+  const enough = text.trim().length >= 200;
 
   return (
     <div className="start">
@@ -42,7 +62,7 @@ export function Start({ onFile, onLink, onSample, onOpen, onRemove, recent, busy
             e.preventDefault();
             setOver(false);
             const f = e.dataTransfer.files[0];
-            if (f) onFile(f);
+            if (f) (setTried('file'), onFile(f));
           }}
         >
           <input
@@ -53,7 +73,7 @@ export function Start({ onFile, onLink, onSample, onOpen, onRemove, recent, busy
             disabled={busy}
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) onFile(f);
+              if (f) (setTried('file'), onFile(f));
               e.target.value = '';
             }}
           />
@@ -65,31 +85,87 @@ export function Start({ onFile, onLink, onSample, onOpen, onRemove, recent, busy
         </motion.label>
 
         <motion.form
-          className="linkform"
+          className={`linkform ${mode === 'text' ? 'is-text' : ''}`}
+          noValidate
           initial={REDUCE ? false : { opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.7, ease: EASE, delay: 0.12 }}
           onSubmit={(e) => {
             e.preventDefault();
-            if (url.trim()) onLink(url.trim());
+            if (mode === 'link' && url.trim()) (setTried('link'), onLink(url.trim()));
+            if (mode === 'text' && enough) (setTried('text'), onText(text));
           }}
         >
-          <label htmlFor="link" className="linkform__label">
-            Or paste a link to an article
-          </label>
-          <div className="linkform__row">
-            <input id="link" type="url" inputMode="url" placeholder="https://" value={url} onChange={(e) => setUrl(e.target.value)} disabled={busy} autoComplete="url" />
-            <button className="btn btn--ink" disabled={busy || !url.trim()}>
-              Read
-            </button>
-          </div>
+          {mode === 'link' ? (
+            <>
+              <label htmlFor="link" className="linkform__label">
+                Or paste a link to an article
+              </label>
+              <div className="linkform__row">
+                <input ref={linkBox} id="link" type="url" inputMode="url" enterKeyHint="go" placeholder="https://" value={url} onChange={(e) => setUrl(e.target.value)} disabled={busy} autoComplete="url" />
+                <button className="btn btn--ink" disabled={busy || !url.trim()}>
+                  Read
+                </button>
+              </div>
+              <button type="button" className="linkform__swap" onClick={() => show('text')} disabled={busy}>
+                No link, or a page that won’t open? <u>Paste its text</u>
+              </button>
+            </>
+          ) : (
+            <>
+              <label htmlFor="paste" className="linkform__label">
+                Paste the text itself
+              </label>
+              <textarea
+                ref={pasteBox}
+                id="paste"
+                className="linkform__paste"
+                placeholder="Select the article on its page, copy it, and paste it here. The first line becomes the title."
+                value={text}
+                maxLength={MAX_PASTE}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  // ⌘/Ctrl + Enter reads it; plain Enter stays a new line.
+                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && enough && !busy) (e.preventDefault(), setTried('text'), onText(text));
+                  if (e.key === 'Escape' && !text) show('link');
+                }}
+                disabled={busy}
+                spellCheck={false}
+              />
+              <div className="linkform__row linkform__row--end">
+                <button type="button" className="linkform__swap" onClick={() => show('link')} disabled={busy}>
+                  <u>Use a link instead</u>
+                </button>
+                <span className="linkform__count" aria-live="polite">
+                  {text.trim() && !enough ? 'A little more text, please' : text.trim() ? `${text.trim().split(/\s+/).length.toLocaleString()} words` : ''}
+                </span>
+                <button className="btn btn--ink" disabled={busy || !enough}>
+                  Read
+                </button>
+              </div>
+            </>
+          )}
         </motion.form>
       </div>
 
       {error && (
-        <motion.p className="start__error" role="alert" initial={REDUCE ? false : { opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
-          {error}
-        </motion.p>
+        <motion.div className="start__error" role="alert" initial={REDUCE ? false : { opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
+          <span>{error}</span>
+          {tried === 'link' && (onAnyway || mode === 'link') && (
+            <span className="start__fix">
+              {mode === 'link' && (
+                <button type="button" className="btn btn--ghost" onClick={() => show('text')}>
+                  Paste its text instead
+                </button>
+              )}
+              {onAnyway && (
+                <button type="button" className="btn btn--ghost" onClick={onAnyway}>
+                  Open it anyway
+                </button>
+              )}
+            </span>
+          )}
+        </motion.div>
       )}
 
       <section className="start__samples" aria-labelledby="samples-h">
