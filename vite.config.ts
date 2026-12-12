@@ -7,8 +7,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
  * Vercel runs in production (export async function GET/POST(request: Request)).
  * Keys come from .env.local through loadEnv and never reach the client bundle.
  */
+// Only these reach the /api handlers in dev (never the browser bundle).
+const SERVER_KEYS = ['GEMINI_', 'GROQ_', 'GOOGLE_TTS_'];
+
 function apiRoutes(env: Record<string, string>): Plugin {
-  for (const [k, v] of Object.entries(env)) if (k.startsWith('GEMINI_') && v) process.env[k] = v;
+  for (const [k, v] of Object.entries(env)) if (SERVER_KEYS.some((p) => k.startsWith(p)) && v) process.env[k] = v;
 
   const handle = async (server: ViteDevServer, req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -57,7 +60,7 @@ function apiRoutes(env: Record<string, string>): Plugin {
 }
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), apiRoutes(loadEnv(mode, process.cwd(), 'GEMINI_'))],
+  plugins: [react(), apiRoutes(loadEnv(mode, process.cwd(), SERVER_KEYS))],
   server: { port: 5190 },
   preview: { port: 4190 },
 }));

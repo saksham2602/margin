@@ -1,5 +1,9 @@
 /**
- * POST /api/speak — turns a short passage into speech with a Gemini voice and returns it as audio/wav.
+ * POST /api/speak — turns a short passage into speech and returns the audio.
+ *
+ * Google Cloud Text-to-Speech (a Chirp 3 HD voice, MP3) goes first when GOOGLE_TTS_API_KEY is set: it
+ * answers in about a second and its free allowance is monthly. Gemini's voices are the fallback
+ * (free tier: 10 requests a day per model).
  *
  * The newest speech models use the Interactions API; older ones speak through generateContent. Both are
  * tried in order, and whatever comes back (a WAV, or raw 16-bit PCM) is returned as a playable WAV.
@@ -98,9 +102,32 @@ function body(route: Route, text: string) {
   };
 }
 
+/** Google Cloud Text-to-Speech, Chirp 3 HD: the same voice family as Gemini's, as MP3. */
+async function cloud(key: string, text: string) {
+  const res = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify({
+      input: { text },
+      voice: { languageCode: 'en-US', name: `en-US-Chirp3-HD-${VOICE}` },
+      audioConfig: { audioEncoding: 'MP3' },
+    }),
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    // A key that isn't enabled for the API, or is restricted to another one, is worth a line in the logs.
+    if (res.status === 403 || res.status === 400) console.error('Cloud Text-to-Speech refused:', detail.slice(0, 300));
+    return { status: res.status, audio: null };
+  }
+  const data = (await res.json().catch(() => ({}))) as { audioContent?: string };
+  return { status: 200, audio: data.audioContent ?? null };
+}
+
 export async function POST(request: Request) {
+  const tts = process.env.GOOGLE_TTS_API_KEY;
   const key = process.env.GEMINI_API_KEY;
-  if (!key) return json({ error: 'no_key' }, 503);
+  if (!key && !tts) return json({ error: 'no_key' }, 503);
   let input: { text?: unknown };
   try {
     input = await request.json();
@@ -109,6 +136,18 @@ export async function POST(request: Request) {
   }
   const text = typeof input.text === 'string' ? input.text.replace(/\s+/g, ' ').trim() : '';
   if (!text || text.length > MAX_CHARS) return json({ error: 'bad_request' }, 400);
+
+  // Says whether Cloud Text-to-Speech was tried and how it answered, for when the fallback kicks in.
+  let cloudStatus: number | 'not_set' = 'not_set';
+  if (tts) {
+    const r = await cloud(tts, text).catch(() => ({ status: 0, audio: null }));
+    cloudStatus = r.status;
+    if (r.audio) {
+      const bytes = Uint8Array.from(atob(r.audio), (c) => c.charCodeAt(0));
+      return new Response(bytes, { headers: { 'content-type': 'audio/mpeg', 'cache-control': 'no-store', 'x-margin-model': 'chirp3-hd' } });
+    }
+  }
+  if (!key) return json({ error: 'unavailable', cloud: cloudStatus }, 502);
 
   const deadline = Date.now() + 25_000;
   let last = 'unavailable';
@@ -142,5 +181,6 @@ export async function POST(request: Request) {
     const out = isWav(bytes) ? bytes : wav(bytes, rateOf(audio.mime));
     return new Response(out, { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store', 'x-margin-model': route.model } });
   }
-  return json({ error: last, ...(last === 'quota' ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
+  // "Out for the day" only when Cloud Text-to-Speech isn't configured to take over.
+  return json({ error: last, cloud: cloudStatus, ...(last === 'quota' && !tts ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
 }

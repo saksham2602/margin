@@ -75,7 +75,7 @@ let player: HTMLAudioElement | null = null;
 let ticking = 0;
 // After Gemini refuses (quota, outage), use the browser for a while instead of asking again each time.
 // A daily limit is remembered across reloads (until Google resets it), so no click waits on a dead service.
-const OFF = { speak: 'margin.voice.speakOff', hear: 'margin.voice.hearOff' };
+const OFF = { speak: 'margin.voice.speakOff.v2', hear: 'margin.voice.hearOff.v2' };
 const remembered = (k: string) => Number((typeof localStorage !== 'undefined' && localStorage.getItem(k)) || 0);
 let serverSpeechUntil = remembered(OFF.speak);
 let serverHearUntil = remembered(OFF.hear);
@@ -252,7 +252,7 @@ async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean
       const res = await fetch('/api/hear', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ audio: await toBase64(blob), mime: blob.type, title: opts.hint ?? '' }),
+        body: JSON.stringify({ audio: await toBase64(blob), mime: blob.type, title: opts.hint ?? '', lang: (navigator.language || 'en').slice(0, 2).toLowerCase() }),
         signal: AbortSignal.timeout(25000),
       });
       const data = (await res.json().catch(() => ({}))) as { text?: string };

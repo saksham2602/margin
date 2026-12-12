@@ -1,5 +1,8 @@
 /**
- * POST /api/hear — writes down a spoken question. The browser records a short clip (stopped when the
+ * POST /api/hear — writes down a spoken question.
+ *
+ * Groq's Whisper does it first when GROQ_API_KEY is set (free tier: 2,000 a day, under a second each).
+ * Gemini is the fallback (free tier: 20 a day). The browser records a short clip (stopped when the
  * speaker pauses) and sends it here; Gemini transcribes it, with the document's title as a spelling hint.
  *
  * gemini-3-flash-preview transcribes a sentence in about 2.5 s. The lite models handle text well but
@@ -42,10 +45,39 @@ The title is only a spelling hint for names and terms they actually say; never a
 They may address the assistant by its name, Margin (as in "Hey Margin"); always spell that name "Margin". Leave out filler like "um" and false starts.
 If nothing intelligible is said, reply with an empty line. Reply with the words only: no quotes, no labels, no commentary.`;
 
+// Whisper invents these from silence or noise; a clip that only says this is treated as empty.
+const PHANTOM = /^(?:thanks? (?:you )?for watching[.!]*|you|\.+|bye[.!]*|subtitles by.*)$/i;
+
+/** Groq's Whisper: fast and accurate, with the title and Margin's name as a spelling prompt. */
+async function whisper(key: string, audio: string, mime: string, title: string, lang: string) {
+  const ext = /webm/.test(mime) ? 'webm' : /ogg|opus/.test(mime) ? 'ogg' : /mp4|m4a|aac/.test(mime) ? 'm4a' : /mpeg|mp3/.test(mime) ? 'mp3' : 'wav';
+  const form = new FormData();
+  form.append('file', new Blob([Uint8Array.from(atob(audio), (c) => c.charCodeAt(0))], { type: mime }), `question.${ext}`);
+  form.append('model', 'whisper-large-v3-turbo');
+  form.append('response_format', 'json');
+  form.append('temperature', '0');
+  if (lang) form.append('language', lang);
+  form.append('prompt', `Hey Margin, a question about "${title || 'this document'}".`);
+  const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${key}` },
+    body: form,
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) return { status: res.status, text: null };
+  const data = (await res.json().catch(() => ({}))) as { text?: string };
+  const text = (data.text ?? '').replace(/\s+/g, ' ').trim();
+  // Whisper writes fillers down; the question reads better without them.
+  const clean = text.replace(/(^|[\s,])(?:um+|uh+|erm+|er|hmm+)[,.]?(?=\s|$)/gi, '$1').replace(/\s{2,}/g, ' ').replace(/^[\s,]+/, '').trim();
+  const q = clean.charAt(0).toUpperCase() + clean.slice(1);
+  return { status: 200, text: PHANTOM.test(q) ? '' : q };
+}
+
 export async function POST(request: Request) {
+  const groq = process.env.GROQ_API_KEY;
   const key = process.env.GEMINI_API_KEY;
-  if (!key) return json({ error: 'no_key' }, 503);
-  let input: { audio?: unknown; mime?: unknown; title?: unknown };
+  if (!key && !groq) return json({ error: 'no_key' }, 503);
+  let input: { audio?: unknown; mime?: unknown; title?: unknown; lang?: unknown };
   try {
     input = await request.json();
   } catch {
@@ -55,6 +87,16 @@ export async function POST(request: Request) {
   const mime = typeof input.mime === 'string' ? input.mime.split(';')[0].trim().toLowerCase() : '';
   const title = typeof input.title === 'string' ? input.title.slice(0, 200) : '';
   if (!audio || audio.length > MAX_B64 || !MIMES.test(mime)) return json({ error: 'bad_request' }, 400);
+  const lang = typeof input.lang === 'string' && /^[a-z]{2}$/.test(input.lang) ? input.lang : '';
+
+  let groqQuota = false;
+  if (groq) {
+    const r = await whisper(groq, audio, mime, title, lang).catch(() => ({ status: 0, text: null }));
+    if (r.text !== null) return json({ text: r.text, model: 'whisper-large-v3-turbo' });
+    if (r.status === 401) console.error('GROQ_API_KEY was refused');
+    groqQuota = r.status === 429;
+  }
+  if (!key) return json({ error: groqQuota ? 'quota' : 'unavailable' }, groqQuota ? 429 : 502);
 
   const deadline = Date.now() + 22_000;
   let last = 'unavailable';
@@ -94,5 +136,6 @@ export async function POST(request: Request) {
       .trim();
     return json({ text, model });
   }
-  return json({ error: last, ...(last === 'quota' ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
+  // "Out for the day" only when Groq isn't there to take over (its own limits reset by the minute too).
+  return json({ error: last, ...(last === 'quota' && !groq ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
 }
