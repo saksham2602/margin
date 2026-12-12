@@ -459,9 +459,52 @@ const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+A
 function unlockPlayer() {
   player ??= new Audio();
   player.preload = 'auto';
+  clarify(player);
   player.src = SILENCE;
   player.play().catch(() => {});
   return player;
+}
+
+/**
+ * A light voice EQ on everything Margin says: less boom and mud, more presence and air. Generated speech
+ * comes at 24 kHz and sounds dull on laptop speakers; this makes the words stand out. Set up once,
+ * inside a click, so the audio context is running.
+ */
+let clarified = false;
+function clarify(audio: HTMLAudioElement) {
+  if (clarified) return;
+  const ctx = wakeMeter();
+  if (!ctx || ctx.state === 'closed') return;
+  try {
+    const band = (type: BiquadFilterType, frequency: number, gain = 0, q = 0.8) => {
+      const f = ctx.createBiquadFilter();
+      f.type = type;
+      f.frequency.value = frequency;
+      f.gain.value = gain;
+      f.Q.value = q;
+      return f;
+    };
+    const comp = ctx.createDynamicsCompressor(); // evens out quiet and loud words
+    comp.threshold.value = -20;
+    comp.knee.value = 12;
+    comp.ratio.value = 3;
+    comp.attack.value = 0.004;
+    comp.release.value = 0.18;
+    const out = ctx.createGain();
+    out.gain.value = 1.15;
+    ctx
+      .createMediaElementSource(audio)
+      .connect(band('highpass', 90, 0, 0.7)) // rumble
+      .connect(band('peaking', 280, -3.5, 1)) // mud
+      .connect(band('peaking', 3200, 4, 0.9)) // presence: consonants, intelligibility
+      .connect(band('highshelf', 7000, 3)) // air
+      .connect(comp)
+      .connect(out)
+      .connect(ctx.destination);
+    clarified = true;
+  } catch {
+    // Without the EQ the audio still plays straight through the element.
+  }
 }
 
 async function sayWithGemini(mine: number, key: string, items: Item[], audio: HTMLAudioElement, finished: () => void) {
@@ -540,6 +583,7 @@ function playChunk(mine: number, key: string, items: Item[], ch: Chunk, url: str
     };
     audio.onerror = () => end(false);
     audio.src = url;
+    meterCtx?.resume().catch(() => {}); // the EQ runs through it; a suspended context would be silence
     audio.play().catch(() => end(false));
   });
 }
