@@ -171,7 +171,7 @@ export function Reader() {
       const saved = savedAnswer(doc, question);
       const sampleHint = doc.sampleId ? ' The suggested questions below have saved answers and still work.' : '';
       if (saved) {
-        await wait(700);
+        await wait(300); // a beat, so a saved answer doesn't feel canned
         if (!ctrl.signal.aborted) answer = saved;
       } else if ((live ?? (await isLive())) === false) {
         err = ERROR_COPY.no_key + sampleHint;

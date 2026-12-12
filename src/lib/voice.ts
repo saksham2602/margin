@@ -118,7 +118,7 @@ const micError = (code: string) => island.set({ mode: 'error', label: MIC_ERRORS
 /* ───────────── Listening ───────────── */
 
 const RECORD_TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm'];
-const SILENCE_MS = 1300; // a pause this long after speaking ends the question
+const SILENCE_MS = 1000; // a pause this long after speaking ends the question
 const WAIT_MS = 7000; // nothing said for this long: give up
 const MAX_MS = 30000;
 
@@ -392,11 +392,12 @@ function sayWithBrowser(mine: number, key: string, items: Item[], from: number, 
 }
 
 /**
- * Items grouped into requests. The first is short so sound starts quickly (Gemini takes ~5 s however short
- * the text); later ones grow, since each is fetched while the one before it plays.
+ * Items grouped into requests. The first is about one sentence, so sound starts quickly (the voice is made
+ * whole before any of it arrives, so a shorter first clip means an earlier first word); later ones grow,
+ * since each is fetched while the one before it plays.
  */
 type Chunk = { text: string; parts: { item: number; at: number }[] };
-const SIZES = [220, 420, 700];
+const SIZES = [120, 400, 700];
 const LIMIT = 850;
 function chunk(items: Item[]): Chunk[] {
   const out: Chunk[] = [];
