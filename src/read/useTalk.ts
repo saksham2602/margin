@@ -58,7 +58,35 @@ function choose(text: string, offered: string[]) {
   return null;
 }
 
-const asQuestion = (q: string) => (/[?.!]$/.test(q.trim()) ? q.trim() : `${q.trim()}?`);
+const QUESTION = /^(What|Who|Whom|Whose|When|Where|Why|How|Which|Is|Are|Was|Were|Does|Do|Did|Can|Could|Will|Would|Should|Has|Have)\b/;
+const isQuestion = (q: string) => QUESTION.test(q.trim()) || q.trim().endsWith('?');
+
+/**
+ * A follow-up as it's said mid-sentence: "What is the cap?" becomes "what's the cap?", and a request
+ * like "Summarise the key dates" becomes "I could summarise the key dates for you."
+ */
+function spoken(q: string) {
+  let t = q.trim().replace(/[.!?]+$/, '');
+  if (!isQuestion(q)) return `I could ${t.charAt(0).toLowerCase()}${t.slice(1)} for you.`;
+  t = t.replace(/^(What|Who|Where|How|That) is\b/, (_, w: string) => `${w}'s`);
+  // Lower-case a leading question word only, so names ("Lumen…") keep their capital.
+  return `${QUESTION.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t}?`;
+}
+
+// How Margin hands the conversation back, varied so it doesn't sound like a menu read out each time.
+const OFFER_TWO = [
+  (a: string, b: string) => `Want to keep going? Maybe ${a} Or ${b}`,
+  (a: string, b: string) => `There's more in here if you're curious, like ${a} Or ${b}`,
+  (a: string, b: string) => `Anything else? A good one next might be ${a} Or ${b}`,
+  (a: string, b: string) => `What next? Perhaps ${a} Or ${b}`,
+];
+const OFFER_ONE = [
+  (a: string) => `Want to keep going? Maybe ${a}`,
+  (a: string) => `Anything else? A good one next might be ${a}`,
+  (a: string) => `There's more in here too, like ${a}`,
+];
+// When nothing to offer is a question, the offer itself is the sentence.
+const OFFER_DO = (a: string, b?: string) => `Want to keep going? ${a}${b ? ` Or ${b.replace(/^I could/, 'I could also')}` : ''}`;
 const tidy = (t: string) => {
   const s = t.trim().replace(/^[,.\s]+/, '');
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -73,6 +101,7 @@ export function useTalk(deps: Deps) {
   const offered = useRef<string[]>([]);
   const since = useRef(0);
   const fails = useRef(0);
+  const turn = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const alive = (id: number) => active.current && run.current === id;
 
@@ -155,11 +184,15 @@ export function useTalk(deps: Deps) {
   }
 
   function speak(id: number, ex: Exchange) {
-    const offers = ex.answer ? d.current.offers(ex).slice(0, 2) : [];
+    // Questions first: "like what's the cap?" reads well; "like I could summarise…" doesn't.
+    const offers = ex.answer ? [...d.current.offers(ex).slice(0, 2)].sort((x, y) => Number(isQuestion(y)) - Number(isQuestion(x))) : [];
     offered.current = offers;
     const items: Item[] = ex.answer ? d.current.parts(ex) : [{ text: 'Sorry, I couldn’t get an answer just now. Try asking again in a moment.' }];
-    if (offers.length === 1) items.push({ text: `You could also ask: ${asQuestion(offers[0])}` });
-    if (offers.length > 1) items.push({ text: `You could also ask: ${asQuestion(offers[0])} Or: ${asQuestion(offers[1])}` });
+    const n = turn.current++;
+    const [a, b] = offers.map(spoken);
+    if (offers.length && !isQuestion(offers[0])) items.push({ text: OFFER_DO(a, b) });
+    else if (offers.length === 1) items.push({ text: OFFER_ONE[n % OFFER_ONE.length](a) });
+    else if (offers.length > 1) items.push({ text: OFFER_TWO[n % OFFER_TWO.length](a, b) });
     setPhase('speaking');
     voice.say(ex.answer ? `ex:${ex.id}` : 'talk', items, { ...owned(), onDone: () => listen(id, 'open') });
   }
