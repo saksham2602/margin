@@ -28,7 +28,9 @@ Reply with JSON only, in exactly this shape:
 {"answer":[{"text":"...","cites":["p3s2"]}],"followups":[{"q":"...","cites":["p7s1"]}]}
 
 Rules:
-- "answer" is a list of short segments that read as continuous prose when joined with spaces. Keep the whole answer under 120 words unless the question asks for detail.
+- "answer" is a list of segments, each one sentence or clause, that read as continuous prose when joined with spaces.
+- Answer fully, like a knowledgeable colleague who has just read the document: the direct answer first, then the details the document gives that matter to it (conditions, numbers, dates, exceptions, reasons, who is responsible). Usually 80–200 words. When the question asks for a summary, list, comparison or explanation, cover every relevant point, up to about 350 words. Even a simple factual question gets the fact plus the closely related detail around it.
+- Don't pad: no restating the question, no filler, no repeating a point.
 - Every segment that states something from the document cites 1–3 sentence ids that directly support it. Use only ids that appear in the document.
 - Never use outside knowledge. If the document does not answer the question, say so plainly in one segment with "cites": [] and suggest what the document does cover.
 - For lists, make each item its own segment, starting with "• ".
@@ -132,7 +134,7 @@ export async function POST(request: Request) {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM }] },
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 1200 },
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 2400 },
       }),
       signal: AbortSignal.timeout(left),
     }).catch(() => null);
