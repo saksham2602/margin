@@ -11,6 +11,11 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="/fonts/Sentient-Variable.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/Switzer-Variable.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- Painted before any stylesheet arrives (in dev the CSS loads through JavaScript), so the first frame is the paper colour, not a bare white page with the skip link showing. -->
+    <style>
+      html, body { margin: 0; background: #f2f2ef; color: #141414; }
+      .skip { position: fixed; left: 12px; top: -60px; }
+    </style>
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
