@@ -19,6 +19,26 @@ const ROUTES: Route[] = [
   { model: 'gemini-2.5-flash-preview-tts', via: 'generate' },
 ];
 
+/** Which free-tier limit a 429 hit (Google uses two error formats): per day or per minute, and when it resets. */
+function quotaOf(detail: string) {
+  const secs = (t?: string) => {
+    if (!t) return undefined;
+    const [, h, m, s] = /(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/.exec(t) ?? [];
+    return Math.round(Number(h ?? 0) * 3600 + Number(m ?? 0) * 60 + Number(s ?? 0)) || undefined;
+  };
+  const id = /"quotaId":\s*"([^"]+)"/.exec(detail)?.[1] ?? '';
+  const per = /PerDay|per day/i.test(id || detail) ? 'day' : /PerMinute|per minute/i.test(id || detail) ? 'minute' : 'unknown';
+  return {
+    per,
+    limit: Number(/"quotaValue":\s*"(\d+)"|limit: (\d+)/.exec(detail)?.slice(1).find(Boolean)) || undefined,
+    model: /"model":\s*"([^"]+)"|model:? ([\w.-]+)/.exec(detail)?.slice(1).find(Boolean),
+    retry: secs(/"retryDelay":\s*"([^"]+)"|retry in ([\dhms.]+)/i.exec(detail)?.slice(1).find(Boolean)),
+  };
+}
+/** Every model out for the day: say until when, so the browser stops asking. */
+const quotaBody = (quotas: ReturnType<typeof quotaOf>[]) =>
+  quotas.length && quotas.every((q) => q.per === 'day') ? { per: 'day', retry: Math.min(...quotas.map((q) => q.retry ?? 3600)) } : {};
+
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
@@ -92,6 +112,7 @@ export async function POST(request: Request) {
 
   const deadline = Date.now() + 25_000;
   let last = 'unavailable';
+  const quotas: ReturnType<typeof quotaOf>[] = [];
   for (const route of ROUTES) {
     const left = deadline - Date.now();
     if (left < 3000) break;
@@ -112,6 +133,7 @@ export async function POST(request: Request) {
       const detail = await res.text().catch(() => '');
       if (res.status === 400 && /api key/i.test(detail)) return json({ error: 'bad_key' }, 502);
       last = res.status === 429 ? 'quota' : 'unavailable';
+      if (res.status === 429) quotas.push(quotaOf(detail));
       continue;
     }
     const audio = findAudio(await res.json().catch(() => null));
@@ -120,5 +142,5 @@ export async function POST(request: Request) {
     const out = isWav(bytes) ? bytes : wav(bytes, rateOf(audio.mime));
     return new Response(out, { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store', 'x-margin-model': route.model } });
   }
-  return json({ error: last }, last === 'quota' ? 429 : 502);
+  return json({ error: last, ...(last === 'quota' ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
 }

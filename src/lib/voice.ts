@@ -74,8 +74,18 @@ let recording: { finish: () => void; cancel: () => void } | null = null;
 let player: HTMLAudioElement | null = null;
 let ticking = 0;
 // After Gemini refuses (quota, outage), use the browser for a while instead of asking again each time.
-let serverSpeechUntil = 0;
-let serverHearUntil = 0;
+// A daily limit is remembered across reloads (until Google resets it), so no click waits on a dead service.
+const OFF = { speak: 'margin.voice.speakOff', hear: 'margin.voice.hearOff' };
+const remembered = (k: string) => Number((typeof localStorage !== 'undefined' && localStorage.getItem(k)) || 0);
+let serverSpeechUntil = remembered(OFF.speak);
+let serverHearUntil = remembered(OFF.hear);
+/** Reads a 429's body: a daily limit switches the server off until it resets, a per-minute one briefly. */
+async function cooldown(res: Response, key: string, brief: number) {
+  const body = (await res.clone().json().catch(() => ({}))) as { per?: string; retry?: number };
+  const until = Date.now() + (body.per === 'day' && body.retry ? body.retry * 1000 : brief);
+  if (body.per === 'day') localStorage.setItem(key, String(until));
+  return until;
+}
 // One audio context for the meter, made inside the click: one made later can start suspended and hear nothing.
 let meterCtx: AudioContext | null = null;
 function wakeMeter() {
@@ -247,6 +257,7 @@ async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean
       });
       const data = (await res.json().catch(() => ({}))) as { text?: string };
       failed = !res.ok;
+      if (res.status === 429) serverHearUntil = await cooldown(res, OFF.hear, 60_000);
       text = data.text?.trim() ?? '';
     } catch {
       failed = true;
@@ -255,7 +266,7 @@ async function listenWithGemini(mine: number, opts: ListenOpts): Promise<boolean
     emit({ mode: 'idle' });
     settle(mine);
     if (failed) {
-      serverHearUntil = Date.now() + 60_000;
+      serverHearUntil = Math.max(serverHearUntil, Date.now() + 60_000);
       island.set({ mode: 'error', label: Ctor() ? 'Try the mic again' : 'Couldn’t write that down' }, 2600);
       return opts.onFail?.();
     }
@@ -427,7 +438,8 @@ function fetchClip(text: string): Promise<string> {
     signal: AbortSignal.timeout(30000),
   }).then(async (res) => {
     if (!res.ok || !res.headers.get('content-type')?.startsWith('audio/')) {
-      if (res.status === 429 || res.status === 503) serverSpeechUntil = Date.now() + 5 * 60_000;
+      if (res.status === 429) serverSpeechUntil = await cooldown(res, OFF.speak, 5 * 60_000);
+      if (res.status === 503) serverSpeechUntil = Date.now() + 5 * 60_000;
       throw new Error(String(res.status));
     }
     return URL.createObjectURL(await res.blob());
