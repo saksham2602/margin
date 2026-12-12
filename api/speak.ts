@@ -1,9 +1,10 @@
 /**
  * POST /api/speak — turns a short passage into speech and returns it as a WAV.
  *
- * Groq's Orpheus goes first when GROQ_API_KEY is set (free tier: 100 requests a day, 200 characters
- * each, so a passage is split and its pieces voiced in parallel). Gemini's voices are the fallback
- * (free tier: 10 requests a day per model).
+ * Gemini's voices go first (free tier: about 10 requests a day per model). When they are out of quota,
+ * Groq's Orpheus takes over (free tier: 100 requests a day, 200 characters each, so a passage is split
+ * and its pieces voiced in parallel). A Gemini model that ran out is skipped until its limit resets,
+ * so the fallback costs no time and an answer doesn't switch voices sentence by sentence.
  *
  * The newest speech models use the Interactions API; older ones speak through generateContent. Both are
  * tried in order, and whatever comes back (a WAV, or raw 16-bit PCM) is returned as a playable WAV.
@@ -39,6 +40,11 @@ function quotaOf(detail: string) {
     retry: secs(/"retryDelay":\s*"([^"]+)"|(?:retry|try again) in ([\dhms.]+)/i.exec(detail)?.slice(1).find(Boolean)),
   };
 }
+/** Gemini models that are out of quota, and when to try them again. Kept per server instance. */
+const resting = new Map<string, number>();
+const rest = (model: string, q: ReturnType<typeof quotaOf>) =>
+  resting.set(model, Date.now() + Math.max(q.retry ?? (q.per === 'day' ? 3600 : 60), 30) * 1000);
+
 /** Every model out for the day: say until when, so the browser stops asking. */
 const quotaBody = (quotas: ReturnType<typeof quotaOf>[]) =>
   quotas.length && quotas.every((q) => q.per === 'day') ? { per: 'day', retry: Math.min(...quotas.map((q) => q.retry ?? 3600)) } : {};
@@ -213,6 +219,50 @@ export async function POST(request: Request) {
 
   let last = 'unavailable';
   const quotas: ReturnType<typeof quotaOf>[] = [];
+  // Gemini first, within a budget that leaves Groq time to answer before the browser gives up (30 s).
+  const deadline = Date.now() + (groq ? 20_000 : 25_000);
+  for (const route of key ? ROUTES : []) {
+    if ((resting.get(route.model) ?? 0) > Date.now()) {
+      last = 'quota';
+      continue;
+    }
+    const left = deadline - Date.now();
+    if (left < 3000) break;
+    const url = route.via === 'interactions' ? `${BASE}/interactions` : `${BASE}/models/${route.model}:generateContent`;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key! },
+        body: JSON.stringify(body(route, text)),
+        signal: AbortSignal.timeout(left),
+      });
+    } catch {
+      last = 'unavailable';
+      continue;
+    }
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      if (res.status === 400 && /api key/i.test(detail)) {
+        if (!groq) return json({ error: 'bad_key' }, 502);
+        console.error('Gemini key refused for speech; using Groq.');
+        break;
+      }
+      last = res.status === 429 ? 'quota' : 'unavailable';
+      if (res.status === 429) {
+        const q = quotaOf(detail);
+        quotas.push(q);
+        rest(route.model, q);
+      }
+      continue;
+    }
+    const audio = findAudio(await res.json().catch(() => null));
+    if (!audio) continue;
+    const bytes = Uint8Array.from(atob(audio.data), (c) => c.charCodeAt(0));
+    const out = isWav(bytes) ? bytes : wav(bytes, rateOf(audio.mime));
+    return new Response(out, { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store', 'x-margin-model': route.model } });
+  }
+
   if (groq) {
     const r = await orpheus(groq, text).catch(() => ({ status: 0, detail: '', audio: null, left: null }));
     if (r.audio) {
@@ -223,39 +273,7 @@ export async function POST(request: Request) {
     if (r.status === 429) {
       last = 'quota';
       quotas.push(quotaOf(r.detail));
-    }
-  }
-  if (!key) return json({ error: last, ...(last === 'quota' ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
-
-  const deadline = Date.now() + 25_000;
-  for (const route of ROUTES) {
-    const left = deadline - Date.now();
-    if (left < 3000) break;
-    const url = route.via === 'interactions' ? `${BASE}/interactions` : `${BASE}/models/${route.model}:generateContent`;
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify(body(route, text)),
-        signal: AbortSignal.timeout(left),
-      });
-    } catch {
-      last = 'unavailable';
-      continue;
-    }
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      if (res.status === 400 && /api key/i.test(detail)) return json({ error: 'bad_key' }, 502);
-      last = res.status === 429 ? 'quota' : 'unavailable';
-      if (res.status === 429) quotas.push(quotaOf(detail));
-      continue;
-    }
-    const audio = findAudio(await res.json().catch(() => null));
-    if (!audio) continue;
-    const bytes = Uint8Array.from(atob(audio.data), (c) => c.charCodeAt(0));
-    const out = isWav(bytes) ? bytes : wav(bytes, rateOf(audio.mime));
-    return new Response(out, { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store', 'x-margin-model': route.model } });
+    } else if (last !== 'quota') last = 'unavailable';
   }
   // "Out for the day" only when every voice tried (Groq's included) is out for the day.
   return json({ error: last, ...(last === 'quota' ? quotaBody(quotas) : {}) }, last === 'quota' ? 429 : 502);
