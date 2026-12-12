@@ -1,0 +1,150 @@
+import { motion } from 'motion/react';
+import { useRef, useState } from 'react';
+import { readingMinutes } from '../lib/doc';
+import type { Entry } from '../lib/library';
+import { EASE, reducedMotion } from '../lib/motion';
+import { SAMPLES } from '../samples';
+
+/** Entrances are skipped entirely for visitors who ask for reduced motion. */
+const REDUCE = reducedMotion();
+
+type Props = {
+  onFile: (f: File) => void;
+  onLink: (url: string) => void;
+  onSample: (id: string) => void;
+  onOpen: (id: string) => void;
+  onRemove: (id: string) => void;
+  recent: Entry[];
+  busy: boolean;
+  error: string | null;
+};
+
+export function Start({ onFile, onLink, onSample, onOpen, onRemove, recent, busy, error }: Props) {
+  const [url, setUrl] = useState('');
+  const [over, setOver] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+
+  return (
+    <div className="start">
+      <motion.h1 className="start__title" initial={REDUCE ? false : { opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, ease: EASE }}>
+        What are we reading?
+      </motion.h1>
+
+      <div className="start__inputs">
+        <motion.label
+          className={`drop ${over ? 'is-over' : ''} ${busy ? 'is-busy' : ''}`}
+          initial={REDUCE ? false : { opacity: 0, y: 18 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.7, ease: EASE, delay: 0.06 }}
+          onDragOver={(e) => (e.preventDefault(), setOver(true))}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setOver(false);
+            const f = e.dataTransfer.files[0];
+            if (f) onFile(f);
+          }}
+        >
+          <input
+            ref={input}
+            type="file"
+            accept="application/pdf,.pdf"
+            className="sr-only"
+            disabled={busy}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onFile(f);
+              e.target.value = '';
+            }}
+          />
+          <span className="drop__sheet" aria-hidden>
+            <span>PDF</span>
+          </span>
+          <span className="drop__title">{over ? 'Let go to read it' : 'Drop a PDF here'}</span>
+          <span className="drop__hint">or click to pick one · up to 80 pages · opened right here in your browser</span>
+        </motion.label>
+
+        <motion.form
+          className="linkform"
+          initial={REDUCE ? false : { opacity: 0, y: 18 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.7, ease: EASE, delay: 0.12 }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (url.trim()) onLink(url.trim());
+          }}
+        >
+          <label htmlFor="link" className="linkform__label">
+            Or paste a link to an article
+          </label>
+          <div className="linkform__row">
+            <input id="link" type="url" inputMode="url" placeholder="https://" value={url} onChange={(e) => setUrl(e.target.value)} disabled={busy} autoComplete="url" />
+            <button className="btn btn--ink" disabled={busy || !url.trim()}>
+              Read
+            </button>
+          </div>
+        </motion.form>
+      </div>
+
+      {error && (
+        <motion.p className="start__error" role="alert" initial={REDUCE ? false : { opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
+          {error}
+        </motion.p>
+      )}
+
+      <section className="start__samples" aria-labelledby="samples-h">
+        <h2 id="samples-h" className="start__h">
+          Or borrow one of ours
+        </h2>
+        <div className="samples">
+          {SAMPLES.map((s, i) => (
+            <motion.button
+              key={s.id}
+              className="sample"
+              onClick={() => onSample(s.id)}
+              disabled={busy}
+              initial={REDUCE ? false : { opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.7, ease: EASE, delay: 0.18 + i * 0.06 }}
+              whileHover={{ y: -4 }}
+            >
+              <span className="sample__label">{s.label}</span>
+              <span className="sample__title">{s.title}</span>
+              <span className="sample__blurb">{s.blurb}</span>
+              <span className="sample__lines" aria-hidden>
+                <i />
+                <i />
+                <i />
+              </span>
+            </motion.button>
+          ))}
+        </div>
+      </section>
+
+      {recent.length > 0 && (
+        <section className="start__recent" aria-labelledby="recent-h">
+          <h2 id="recent-h" className="start__h">
+            Read before
+          </h2>
+          <ul className="recent">
+            {recent.map((e) => (
+              <li key={e.doc.id}>
+                <button className="recent__open" onClick={() => onOpen(e.doc.id)}>
+                  <span className="recent__title">{e.doc.title}</span>
+                  <span className="recent__meta">
+                    {e.doc.source} · {readingMinutes(e.doc)} min · {e.chat.length} {e.chat.length === 1 ? 'question' : 'questions'}
+                  </span>
+                </button>
+                <button className="recent__remove" onClick={() => onRemove(e.doc.id)} aria-label={`Remove ${e.doc.title}`}>
+                  <svg viewBox="0 0 20 20" aria-hidden>
+                    <path d="M5 5l10 10M15 5 5 15" />
+                  </svg>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
