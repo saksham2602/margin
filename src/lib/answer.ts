@@ -6,8 +6,8 @@ export type AskError = 'no_key' | 'quota' | 'bad_key' | 'offline' | 'unavailable
 export type Turn = { q: string; a: string };
 
 export const ERROR_COPY: Record<AskError, string> = {
-  no_key: 'Live answers are switched off on this copy of Margin, because no Gemini key is set.',
-  quota: 'The free Gemini quota is used up for now. It resets daily; try again later.',
+  no_key: 'Live answers are switched off on this copy of Margin.',
+  quota: 'Margin is getting a lot of questions right now. Give it a little while and ask again.',
   bad_key: 'The Gemini key on this server was refused. The owner needs to replace it.',
   offline: 'Margin can’t reach the server. Check your connection and ask again.',
   unavailable: 'Gemini didn’t answer this time. Ask again in a moment.',

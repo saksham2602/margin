@@ -3,24 +3,24 @@ import { useState } from 'react';
 
 const ITEMS = [
   {
-    q: 'Is it free?',
-    a: 'Yes. Margin runs on the free tier of Google’s Gemini: nothing to pay, no account to make, no card to enter.',
+    q: 'How does it know where the answer is?',
+    a: 'Before you ask anything, Margin numbers every sentence in the document. Its answers have to cite those numbers, so every claim leads back to a line you can read yourself.',
   },
   {
-    q: 'Can it be wrong?',
-    a: 'It can, which is exactly why every claim wears a number. Click it and read the sentence for yourself. When the document doesn’t say, Margin is told to admit it rather than guess.',
+    q: 'What if it gets something wrong?',
+    a: 'That’s what the numbers are for. Click one and read the sentence for yourself. When the document doesn’t say, Margin is told to admit it rather than guess.',
   },
   {
-    q: 'Where does my document go?',
-    a: 'It stays in this browser, so it’s still there when you come back. When you ask, the text and your question go to Gemini to write the answer. Google may use free-tier requests to improve its models, so keep confidential files out of it.',
+    q: 'Is my document private?',
+    a: 'It stays in your browser, so it’s still there when you come back. To write an answer, the text and your question are sent to Google’s Gemini, and Google may use them to improve its models. Keep confidential files out of it.',
   },
   {
-    q: 'What if the free quota runs out?',
-    a: 'The samples keep working: their suggested questions have saved answers, clearly marked. Questions about your own documents will ask you to try again later.',
+    q: 'What can I give it?',
+    a: 'PDFs up to 80 pages and most article links. Scanned PDFs with no text layer, pages behind a login, and sites that only show their words after running JavaScript won’t work.',
   },
   {
-    q: 'What can’t it read?',
-    a: 'Scanned PDFs with no text layer, pages behind a login, and sites that only show their words after running JavaScript.',
+    q: 'Do I need an account?',
+    a: 'No. Open it and start reading. Your recent documents are remembered in this browser, ready for next time.',
   },
 ];
 
