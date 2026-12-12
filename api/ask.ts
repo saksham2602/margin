@@ -25,14 +25,16 @@ const SYSTEM = `You are Margin, a careful reading assistant. You answer question
 The document is given as numbered sentences, one per line, like "[p3s2] text".
 
 Reply with JSON only, in exactly this shape:
-{"answer":[{"text":"...","cites":["p3s2"]}],"followups":[{"q":"...","cites":["p7s1"]}]}
+{"answer":[{"text":"...","cites":["p3s2"]}],"from":"document","followups":[{"q":"...","cites":["p7s1"]}]}
 
 Rules:
 - "answer" is a list of segments, each one sentence or clause, that read as continuous prose when joined with spaces.
 - Answer fully, like a knowledgeable colleague who has just read the document: the direct answer first, then the details the document gives that matter to it (conditions, numbers, dates, exceptions, reasons, who is responsible). Usually 80–200 words. When the question asks for a summary, list, comparison or explanation, cover every relevant point, up to about 350 words. Even a simple factual question gets the fact plus the closely related detail around it.
 - Don't pad: no restating the question, no filler, no repeating a point.
 - Every segment that states something from the document cites 1–3 sentence ids that directly support it. Use only ids that appear in the document.
-- Never use outside knowledge. If the document does not answer the question, say so plainly in one segment with "cites": [] and suggest what the document does cover.
+- Questions about the document are answered only from the document, with citations. Never mix outside knowledge into them. "from" is "document".
+- If the question isn't covered by the document (a general-knowledge question, or something the document never mentions), start with a segment saying so plainly (e.g. "The document doesn't cover this, but in general…") and then answer briefly from general knowledge, under 80 words, every segment with "cites": []. Don't invent specifics; if you aren't sure, say so. "from" is "general".
+- Small talk (a greeting, thanks, "who are you", "no thanks"): reply in one short, friendly sentence as Margin, a reading assistant for this document, with "cites": [] and "from": "general".
 - For lists, make each item its own segment, starting with "• ".
 - Plain text only: no markdown, no headings, no ids inside "text".
 - "followups" are three short questions a reader is likely to ask next, related to this answer, each under 9 words. The document must answer each one: "cites" lists the 1–3 sentences that answer it. Each must ask about something new: not a rewording of the question or of one another. Never suggest a question the document can't answer, and never repeat a question already asked.`;
@@ -58,7 +60,7 @@ function buildPrompt(body: Required<Pick<AskBody, 'sentences' | 'question'>> & A
     .join('\n\n');
 }
 
-type Parsed = { answer: { text: string; cites: string[] }[]; followups: string[] };
+type Parsed = { answer: { text: string; cites: string[] }[]; followups: string[]; from: 'document' | 'general' };
 
 /** "What time does it open?" after "When does it open?" is the same question; offering it again is noise. */
 function sameQuestion(a: string, b: string) {
@@ -81,7 +83,7 @@ function parse(raw: string, ids: Set<string>, question: string): Parsed | null {
   } catch {
     return null;
   }
-  const d = data as { answer?: unknown; followups?: unknown };
+  const d = data as { answer?: unknown; followups?: unknown; from?: unknown };
   if (!Array.isArray(d.answer)) return null;
   const answer = d.answer
     .map((seg) => {
@@ -102,7 +104,9 @@ function parse(raw: string, ids: Set<string>, question: string): Parsed | null {
         .filter((q) => !sameQuestion(q, question))
         .slice(0, 3)
     : [];
-  return { answer, followups };
+  // "general" is trusted only when nothing in the answer cites the document.
+  const from = d.from === 'general' && answer.every((s) => !s.cites.length) ? 'general' : 'document';
+  return { answer, followups, from };
 }
 
 export async function POST(request: Request) {

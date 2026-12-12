@@ -36,8 +36,28 @@ const IDLE = 90_000; // not addressed for this long: Talk ends
 
 // "Hey Margin", "OK Margin", "Margin," near the start of what was said.
 const WAKE = /\b(?:(?:hey|hi|hello|okay|ok|yo)[\s,]+)?margin\b[\s,.!?:;-]*/i;
-const END =
-  /^(?:(?:no|nope|ok|okay)[,.]?\s+)?(?:that'?s (?:all|it|everything)|stop(?: talking)?|bye|goodbye|good ?night|i'?m (?:done|good)|done|nothing(?: else)?|never ?mind|no thanks?(?: you)?|thanks?(?: you)?)(?:[,.!]?\s*(?:thanks?(?: you)?|margin|that'?s all|bye))*[.!]*$/i;
+// Ways of saying "that's all". An utterance made only of these (with at least one real closer, so a bare
+// "okay" still means yes) ends the conversation: "No thanks, I'm good", "Okay cool, thank you Margin".
+const CLOSERS = [
+  "that's all", "that's it", "that's everything", "that is all", "i'm good", "i'm fine", "i'm done", "i'm all set",
+  "all good", "we're done", "we're good", "nothing else", "nothing more", "no more", "never mind", "nevermind",
+  'good night', 'goodnight', 'goodbye', 'bye', 'see you', 'stop talking', 'stop', 'thank you', 'thanks', 'cheers',
+  'no', 'nope', 'nah', 'enough',
+];
+const FILLER = ['okay', 'ok', 'cool', 'great', 'perfect', 'alright', 'all right', 'right', 'so', 'margin', 'hey', 'very much', 'much', 'for now', 'for that', 'that', 'then', 'really', 'yeah', 'and', 'but', 'i think', 'actually', 'for today'];
+function isGoodbye(text: string) {
+  let t = ` ${text.toLowerCase().replace(/’/g, "'").replace(/\bim\b/g, "i'm").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()} `;
+  let closed = false;
+  for (const p of CLOSERS) {
+    const re = new RegExp(` ${p.replace(/'/g, "'?")} `, 'g');
+    if (re.test(t)) {
+      closed = true;
+      t = t.replace(re, ' ');
+    }
+  }
+  for (const p of FILLER) t = t.replace(new RegExp(` ${p} `, 'g'), ' ').replace(new RegExp(` ${p} `, 'g'), ' ');
+  return closed && !t.trim();
+}
 // Checked second and third first: "the second one" also contains "one".
 const ORDINALS: [number, RegExp][] = [
   [1, /\b(?:second|2nd|two)\b/i],
@@ -173,7 +193,7 @@ export function useTalk(deps: Deps) {
       text = text.slice(m!.index + m![0].length) || text;
     }
     since.current = Date.now();
-    if (END.test(text.trim())) return end('user');
+    if (isGoodbye(text)) return end('user');
     const q = choose(text, offered.current) ?? tidy(text);
     d.current.onHeard(q);
     setPhase('thinking');

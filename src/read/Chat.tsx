@@ -193,7 +193,7 @@ function ExchangeView({ doc, ex, fresh, last, activeN, suggestions, onCite, onPe
             </ol>
           )}
           <div className="ex__meta">
-            <span>{a.saved ? 'Saved answer' : a.model ? `Gemini · ${a.model}` : 'Gemini'}</span>
+            <span>{a.saved ? 'Saved answer' : a.general ? 'Not from the document · general knowledge' : a.model ? `Gemini · ${a.model}` : 'Gemini'}</span>
             <span className="ex__tools">
             {voice.canSpeak() && (
               <button onClick={listen} onPointerEnter={prepare} onFocus={prepare} aria-pressed={speaking} className={speaking ? 'is-on' : ''}>

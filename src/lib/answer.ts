@@ -1,7 +1,8 @@
 import { allSentences, type Doc } from './doc';
 
 export type Segment = { text: string; cites: string[] };
-export type Answer = { segments: Segment[]; followups: string[]; saved?: boolean; model?: string };
+/** `general`: answered from general knowledge, because the document doesn't cover the question. */
+export type Answer = { segments: Segment[]; followups: string[]; saved?: boolean; model?: string; general?: boolean };
 export type AskError = 'no_key' | 'quota' | 'bad_key' | 'offline' | 'unavailable' | 'bad_request';
 export type Turn = { q: string; a: string };
 
@@ -37,9 +38,9 @@ export async function askLive(doc: Doc, question: string, history: Turn[], stop?
   } catch {
     throw 'offline' satisfies AskError;
   }
-  const data = (await res.json().catch(() => ({}))) as { error?: AskError; answer?: Segment[]; followups?: string[]; model?: string };
+  const data = (await res.json().catch(() => ({}))) as { error?: AskError; answer?: Segment[]; followups?: string[]; model?: string; from?: string };
   if (!res.ok || !data.answer) throw (data.error ?? 'unavailable') satisfies AskError;
-  return { segments: data.answer, followups: data.followups ?? [], model: data.model };
+  return { segments: data.answer, followups: data.followups ?? [], model: data.model, general: data.from === 'general' };
 }
 
 export const answerText = (a: Answer) => a.segments.map((s) => s.text).join(' ');
